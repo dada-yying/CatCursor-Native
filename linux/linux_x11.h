@@ -1,0 +1,666 @@
+#pragma once
+
+// X11 / XWayland layer: click-through ARGB sprites, monitor metrics, cursor classification, input polling.
+// Pure CPU software pipeline (XPutImage) - no GL / Vulkan / toolkit is ever loaded.
+
+#include "../src/canvas2d.h"
+#include "../src/laser.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xcursor/Xcursor.h>
+#include <X11/Xlib.h>
+#include <X11/Xresource.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/XInput2.h>
+#include <X11/extensions/Xcomposite.h>
+#include <X11/extensions/Xfixes.h>
+#include <X11/extensions/Xrandr.h>
+#include <X11/extensions/shape.h>
+#include <X11/keysym.h>
+#undef Always // Xlib macro collides with our enums
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace catlinux {
+
+struct Rect {
+    double left = 0, top = 0, right = 0, bottom = 0;
+    double width() const { return right - left; }
+    double height() const { return bottom - top; }
+    bool contains(double x, double y) const { return x >= left && x < right && y >= top && y < bottom; }
+    bool operator==(const Rect&) const = default;
+};
+
+struct Monitor {
+    Rect rect;
+    Rect work;
+    int hz = 60;
+};
+
+struct PointerSample {
+    double x = 0, y = 0;
+    unsigned buttons = 0;       // Button1Mask | Button2Mask | Button3Mask
+    bool overShellUi = false;   // pointer is over gnome-shell chrome that stacks above every X11 window
+};
+
+struct SystemCursorState {
+    bool isText = false;
+    bool isBusy = false;
+    int resizeKind = -1; // -1=none, 0=NWSE, 1=NESW, 2=WE, 3=NS, 4=ALL
+};
+
+inline SystemCursorState classifyCursorName(const std::string& n) {
+    static const std::map<std::string, int> kinds = {
+        {"nwse-resize", 0}, {"nw-resize", 0}, {"se-resize", 0}, {"size_fdiag", 0}, {"bd_double_arrow", 0},
+        {"top_left_corner", 0}, {"bottom_right_corner", 0},
+        {"nesw-resize", 1}, {"ne-resize", 1}, {"sw-resize", 1}, {"size_bdiag", 1}, {"fd_double_arrow", 1},
+        {"top_right_corner", 1}, {"bottom_left_corner", 1},
+        {"ew-resize", 2}, {"e-resize", 2}, {"w-resize", 2}, {"col-resize", 2}, {"size_hor", 2},
+        {"sb_h_double_arrow", 2}, {"h_double_arrow", 2}, {"left_side", 2}, {"right_side", 2}, {"split_h", 2},
+        {"ns-resize", 3}, {"n-resize", 3}, {"s-resize", 3}, {"row-resize", 3}, {"size_ver", 3},
+        {"sb_v_double_arrow", 3}, {"v_double_arrow", 3}, {"top_side", 3}, {"bottom_side", 3}, {"split_v", 3},
+        {"size_all", 4}, {"fleur", 4}, {"all-scroll", 4}, {"all-resize", 4},
+        {"text", 10}, {"xterm", 10}, {"ibeam", 10}, {"vertical-text", 10},
+        {"wait", 11}, {"watch", 11}, {"progress", 11}, {"left_ptr_watch", 11}, {"half-busy", 11},
+    };
+    SystemCursorState st;
+    auto it = kinds.find(n);
+    if (it == kinds.end()) return st;
+    if (it->second == 10) st.isText = true;
+    else if (it->second == 11) st.isBusy = true;
+    else st.resizeKind = it->second;
+    return st;
+}
+
+class X11Display {
+public:
+    ::Display* dpy = nullptr;
+    int screen = 0;
+    ::Window root = 0;
+    Visual* visual = nullptr;
+    Colormap colormap = 0;
+    int xiOpcode = -1;
+    int xfixesEvent = 0;
+    int randrEvent = 0;
+    Atom aClipboard = 0, aXdndSelection = 0;
+
+    ~X11Display() { close(); }
+
+    bool open() {
+        dpy = XOpenDisplay(nullptr);
+        if (!dpy) return false;
+        // Foreign windows can vanish between two requests; never let that abort the process.
+        XSetErrorHandler([](::Display*, XErrorEvent*) { return 0; });
+        screen = DefaultScreen(dpy);
+        root = RootWindow(dpy, screen);
+
+        XVisualInfo vi{};
+        if (!XMatchVisualInfo(dpy, screen, 32, TrueColor, &vi)) return false;
+        visual = vi.visual;
+        colormap = XCreateColormap(dpy, root, visual, AllocNone);
+
+        int ev = 0, err = 0;
+        if (!XFixesQueryExtension(dpy, &xfixesEvent, &err)) return false;
+        int major = 5, minor = 0;
+        XFixesQueryVersion(dpy, &major, &minor);
+        if (major < 4) return false; // XFixesHideCursor needs 4.0
+
+        if (XQueryExtension(dpy, "XInputExtension", &xiOpcode, &ev, &err)) {
+            int xiMaj = 2, xiMin = 2;
+            if (XIQueryVersion(dpy, &xiMaj, &xiMin) != Success) xiOpcode = -1;
+        } else {
+            xiOpcode = -1;
+        }
+        if (XRRQueryExtension(dpy, &randrEvent, &err)) XRRSelectInput(dpy, root, RRScreenChangeNotifyMask);
+
+        aClipboard = atom("CLIPBOARD");
+        aXdndSelection = atom("XdndSelection");
+        aCompositor_ = atom(("_NET_WM_CM_S" + std::to_string(screen)).c_str());
+        XFixesSelectSelectionInput(dpy, root, aClipboard, XFixesSetSelectionOwnerNotifyMask);
+        XFixesSelectSelectionInput(dpy, root, aXdndSelection, XFixesSetSelectionOwnerNotifyMask);
+        XFixesSelectCursorInput(dpy, root, XFixesDisplayCursorNotifyMask);
+        for (KeySym ks : {XK_Shift_L, XK_Shift_R, XK_Control_L, XK_Control_R, XK_Alt_L, XK_Alt_R, XK_Super_L,
+                          XK_Super_R, XK_Meta_L, XK_Meta_R, XK_Caps_Lock, XK_Num_Lock, XK_ISO_Level3_Shift}) {
+            if (KeyCode kc = XKeysymToKeycode(dpy, ks)) modifierKeys_[kc / 8] |= static_cast<char>(1 << (kc % 8));
+        }
+        refreshCompositor();
+        return true;
+    }
+
+    void close() {
+        if (!dpy) return;
+        XCloseDisplay(dpy);
+        dpy = nullptr;
+    }
+
+    Atom atom(const char* name) const { return XInternAtom(dpy, name, False); }
+
+    bool composited() const { return composited_; }
+
+    void refreshCompositor() {
+        composited_ = XGetSelectionOwner(dpy, aCompositor_) != None;
+        overlayWin_ = 0;
+        if (!composited_) return;
+        // gnome-shell draws its panel / menus / overview in the Composite overlay window, which always
+        // stacks above ordinary windows. Knowing its id lets us tell when the pointer is on shell UI.
+        if (windowManagerName().find("GNOME Shell") != std::string::npos) {
+            int e = 0, r = 0;
+            if (XCompositeQueryExtension(dpy, &e, &r)) {
+                overlayWin_ = XCompositeGetOverlayWindow(dpy, root);
+                XCompositeReleaseOverlayWindow(dpy, root);
+            }
+        }
+    }
+
+    // Raw events are the only passive global mouse hook that keeps working while other clients hold grabs.
+    void selectRawInput(bool enable) {
+        if (xiOpcode < 0) return;
+        unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {};
+        if (enable) {
+            XISetMask(bits, XI_RawButtonPress);
+            XISetMask(bits, XI_RawButtonRelease);
+            XISetMask(bits, XI_RawMotion);
+        }
+        XIEventMask mask{XIAllMasterDevices, static_cast<int>(sizeof(bits)), bits};
+        XISelectEvents(dpy, root, &mask, 1);
+        XFlush(dpy);
+    }
+
+    PointerSample queryPointer() const {
+        ::Window r = 0, child = 0;
+        int rx = 0, ry = 0, wx = 0, wy = 0;
+        unsigned mask = 0;
+        PointerSample s;
+        XQueryPointer(dpy, root, &r, &child, &rx, &ry, &wx, &wy, &mask);
+        s.x = rx;
+        s.y = ry;
+        s.buttons = mask & (Button1Mask | Button2Mask | Button3Mask);
+        s.overShellUi = overlayWin_ != 0 && child == overlayWin_;
+        return s;
+    }
+
+    struct KeySample { bool anyKey = false; bool ctrlV = false; };
+    // Only answers "is some key held" / "is Ctrl+V held": no key logging, no keyboard hook.
+    KeySample queryKeys() const {
+        char keys[32];
+        XQueryKeymap(dpy, keys);
+        auto down = [&](KeySym ks) {
+            KeyCode kc = XKeysymToKeycode(dpy, ks);
+            return kc != 0 && (keys[kc / 8] & (1 << (kc % 8))) != 0;
+        };
+        KeySample s;
+        for (int i = 0; i < 32; ++i) if (keys[i] & ~modifierKeys_[static_cast<size_t>(i)]) s.anyKey = true;
+        s.ctrlV = s.anyKey && (down(XK_Control_L) || down(XK_Control_R)) && down(XK_v);
+        return s;
+    }
+
+    // Desktop UI scale as published by the session (GNOME / KDE / XFCE all maintain Xft.dpi).
+    double sessionScale() const {
+        if (const char* env = std::getenv("CATCURSOR_SCALE")) {
+            double v = std::atof(env);
+            if (v >= 0.5 && v <= 4.0) return v;
+        }
+        double scale = 1.0;
+        // XResourceManagerString() is cached at connect time, so read the live property instead.
+        std::string res = stringProperty(root, XA_RESOURCE_MANAGER, XA_STRING);
+        size_t p = res.find("Xft.dpi:");
+        if (p != std::string::npos) {
+            double dpi = std::atof(res.c_str() + p + 8);
+            if (dpi >= 48.0 && dpi <= 384.0) scale = dpi / 96.0;
+        }
+        return std::max(1.0, std::round(scale * 4.0) / 4.0);
+    }
+
+    std::vector<Monitor> monitors() const {
+        std::vector<Monitor> out;
+        int n = 0;
+        XRRMonitorInfo* mi = XRRGetMonitors(dpy, root, True, &n);
+        XRRScreenResources* res = mi ? XRRGetScreenResourcesCurrent(dpy, root) : nullptr;
+        for (int i = 0; mi && i < n; ++i) {
+            if (mi[i].width <= 0 || mi[i].height <= 0) continue;
+            Monitor m;
+            m.rect = {double(mi[i].x), double(mi[i].y), double(mi[i].x + mi[i].width), double(mi[i].y + mi[i].height)};
+            m.work = m.rect;
+            if (res && mi[i].noutput > 0) m.hz = outputHz(res, mi[i].outputs[0]);
+            out.push_back(m);
+        }
+        if (res) XRRFreeScreenResources(res);
+        if (mi) XRRFreeMonitors(mi);
+        if (out.empty()) {
+            Monitor m;
+            m.rect = m.work = {0, 0, double(DisplayWidth(dpy, screen)), double(DisplayHeight(dpy, screen))};
+            out.push_back(m);
+        }
+        applyWorkAreas(out);
+        return out;
+    }
+
+    void rootSize(double& w, double& h) const {
+        ::Window r = 0;
+        int x = 0, y = 0;
+        unsigned uw = 0, uh = 0, b = 0, d = 0;
+        XGetGeometry(dpy, root, &r, &x, &y, &uw, &uh, &b, &d);
+        w = uw;
+        h = uh;
+    }
+
+    // True when the focused window is fullscreen on the monitor that contains the cat.
+    bool isFullscreenActiveOn(const Rect& mon) const {
+        std::vector<long> act = longProperty(root, atom("_NET_ACTIVE_WINDOW"), XA_WINDOW);
+        if (act.empty() || act[0] == 0) return false;
+        ::Window w = static_cast<::Window>(act[0]);
+        Atom fs = atom("_NET_WM_STATE_FULLSCREEN");
+        bool isFs = false;
+        for (long a : longProperty(w, atom("_NET_WM_STATE"), XA_ATOM)) if (static_cast<Atom>(a) == fs) isFs = true;
+        if (!isFs) return false;
+        XWindowAttributes wa{};
+        if (!XGetWindowAttributes(dpy, w, &wa) || wa.map_state != IsViewable) return false;
+        int rx = 0, ry = 0;
+        ::Window c = 0;
+        XTranslateCoordinates(dpy, w, root, 0, 0, &rx, &ry, &c);
+        return mon.contains(rx + wa.width * 0.5, ry + wa.height * 0.5);
+    }
+
+    void invalidateCursor() { cursorDirty_ = true; }
+
+    const SystemCursorState& cursorState() {
+        if (!cursorDirty_) return cursorState_;
+        cursorDirty_ = false;
+        cursorState_ = {};
+        XFixesCursorImage* ci = XFixesGetCursorImage(dpy);
+        if (!ci) return cursorState_;
+        std::string name = ci->name ? ci->name : "";
+        // Chromium / Electron upload cursors without a name: match pixels against the active Xcursor theme.
+        if (name.empty()) name = matchThemeCursor(*ci);
+        XFree(ci);
+        cursorState_ = classifyCursorName(name);
+        return cursorState_;
+    }
+
+private:
+    static int outputHzFromMode(const XRRModeInfo& mode) {
+        double v = mode.vTotal;
+        if (mode.modeFlags & RR_DoubleScan) v *= 2.0;
+        if (mode.modeFlags & RR_Interlace) v /= 2.0;
+        if (mode.hTotal == 0 || v <= 0.0) return 60;
+        int hz = static_cast<int>(std::lround(static_cast<double>(mode.dotClock) / (mode.hTotal * v)));
+        return (hz >= 24 && hz <= 1000) ? hz : 60;
+    }
+
+    int outputHz(XRRScreenResources* res, RROutput output) const {
+        int hz = 60;
+        XRROutputInfo* oi = XRRGetOutputInfo(dpy, res, output);
+        if (!oi) return hz;
+        if (XRRCrtcInfo* ci = oi->crtc ? XRRGetCrtcInfo(dpy, res, oi->crtc) : nullptr) {
+            for (int i = 0; i < res->nmode; ++i) if (res->modes[i].id == ci->mode) hz = outputHzFromMode(res->modes[i]);
+            XRRFreeCrtcInfo(ci);
+        }
+        XRRFreeOutputInfo(oi);
+        return hz;
+    }
+
+    void applyWorkAreas(std::vector<Monitor>& mons) const {
+        std::vector<long> desk = longProperty(root, atom("_NET_CURRENT_DESKTOP"), XA_CARDINAL);
+        long d = desk.empty() ? 0 : desk[0];
+        // GNOME publishes exact per-monitor work areas; other WMs only one global rectangle.
+        std::vector<long> wa = longProperty(root, atom(("_GTK_WORKAREAS_D" + std::to_string(d)).c_str()), XA_CARDINAL);
+        if (wa.empty() && mons.size() == 1) {
+            std::vector<long> all = longProperty(root, atom("_NET_WORKAREA"), XA_CARDINAL);
+            size_t off = static_cast<size_t>(std::max(0L, d)) * 4;
+            if (all.size() >= off + 4) wa.assign(all.begin() + long(off), all.begin() + long(off) + 4);
+        }
+        for (size_t i = 0; i + 3 < wa.size(); i += 4) {
+            Rect r{double(wa[i]), double(wa[i + 1]), double(wa[i] + wa[i + 2]), double(wa[i + 1] + wa[i + 3])};
+            for (auto& m : mons) {
+                if (m.rect.contains((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5)) m.work = r;
+            }
+        }
+    }
+
+    std::vector<long> longProperty(::Window w, Atom prop, Atom type) const {
+        Atom t = 0;
+        int fmt = 0;
+        unsigned long n = 0, after = 0;
+        unsigned char* data = nullptr;
+        std::vector<long> out;
+        if (XGetWindowProperty(dpy, w, prop, 0, 256, False, type, &t, &fmt, &n, &after, &data) == Success && data) {
+            if (fmt == 32) out.assign(reinterpret_cast<long*>(data), reinterpret_cast<long*>(data) + n);
+        }
+        if (data) XFree(data);
+        return out;
+    }
+
+    std::string stringProperty(::Window w, Atom prop, Atom type) const {
+        Atom t = 0;
+        int fmt = 0;
+        unsigned long n = 0, after = 0;
+        unsigned char* data = nullptr;
+        std::string out;
+        if (XGetWindowProperty(dpy, w, prop, 0, 65536, False, type, &t, &fmt, &n, &after, &data) == Success && data) {
+            if (fmt == 8) out.assign(reinterpret_cast<char*>(data), n);
+        }
+        if (data) XFree(data);
+        return out;
+    }
+
+    std::string windowManagerName() const {
+        std::vector<long> chk = longProperty(root, atom("_NET_SUPPORTING_WM_CHECK"), XA_WINDOW);
+        if (chk.empty()) return {};
+        return stringProperty(static_cast<::Window>(chk[0]), atom("_NET_WM_NAME"), atom("UTF8_STRING"));
+    }
+
+    struct ThemeCursor { std::string name; int w, h, hx, hy; uint64_t hash; };
+
+    template <typename T>
+    static uint64_t hashPixels(const T* px, size_t n) {
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t i = 0; i < n; ++i) h = (h ^ (static_cast<uint64_t>(px[i]) & 0xFFFFFFFFu)) * 1099511628211ULL;
+        return h;
+    }
+
+    std::string matchThemeCursor(const XFixesCursorImage& ci) {
+        if (themeCursors_.empty()) loadThemeCursors();
+        uint64_t h = hashPixels(ci.pixels, size_t(ci.width) * ci.height);
+        for (const auto& t : themeCursors_) {
+            if (t.w == ci.width && t.h == ci.height && t.hx == ci.xhot && t.hy == ci.yhot && t.hash == h) return t.name;
+        }
+        return {};
+    }
+
+    void loadThemeCursors() {
+        themeCursors_.push_back({}); // sentinel: only ever try once
+        int def = XcursorGetDefaultSize(dpy);
+        const char* theme = XcursorGetTheme(dpy);
+        for (const char* n : {"text", "xterm", "wait", "watch", "progress", "ew-resize", "col-resize", "ns-resize",
+                              "row-resize", "nwse-resize", "nesw-resize", "sb_h_double_arrow", "sb_v_double_arrow"}) {
+            int lastNominal = 0;
+            for (int sz : {def, 24, 32, 48, 64}) {
+                XcursorImages* imgs = XcursorLibraryLoadImages(n, theme, sz);
+                if (!imgs) continue;
+                for (int i = 0; i < imgs->nimage; ++i) {
+                    const XcursorImage* im = imgs->images[i];
+                    if (static_cast<int>(im->size) == lastNominal) break;
+                    themeCursors_.push_back({n, int(im->width), int(im->height), int(im->xhot), int(im->yhot),
+                                             hashPixels(im->pixels, size_t(im->width) * im->height)});
+                }
+                if (imgs->nimage > 0) lastNominal = static_cast<int>(imgs->images[0]->size);
+                XcursorImagesDestroy(imgs);
+            }
+        }
+    }
+
+    Atom aCompositor_ = 0;
+    bool composited_ = false;
+    ::Window overlayWin_ = 0;
+    std::array<char, 32> modifierKeys_{};
+    bool cursorDirty_ = true;
+    SystemCursorState cursorState_;
+    std::vector<ThemeCursor> themeCursors_;
+};
+
+// Click-through override-redirect ARGB window fed from a CPU canvas.
+class LayeredSprite {
+public:
+    ~LayeredSprite() { destroy(); }
+
+    bool create(X11Display& x, const char* title) {
+        if (win_) return true;
+        x_ = &x;
+        XSetWindowAttributes a{};
+        a.override_redirect = True;
+        a.background_pixel = 0;
+        a.border_pixel = 0;
+        a.colormap = x.colormap;
+        a.event_mask = ExposureMask;
+        win_ = XCreateWindow(x.dpy, x.root, -100, -100, 16, 16, 0, 32, InputOutput, x.visual,
+                             CWOverrideRedirect | CWBackPixel | CWBorderPixel | CWColormap | CWEventMask, &a);
+        if (!win_) return false;
+        XStoreName(x.dpy, win_, title);
+        XClassHint ch{const_cast<char*>("catcursor"), const_cast<char*>("CatCursor")};
+        XSetClassHint(x.dpy, win_, &ch);
+        Atom type = x.atom("_NET_WM_WINDOW_TYPE_DND");
+        XChangeProperty(x.dpy, win_, x.atom("_NET_WM_WINDOW_TYPE"), XA_ATOM, 32, PropModeReplace,
+                        reinterpret_cast<unsigned char*>(&type), 1);
+        XserverRegion empty = XFixesCreateRegion(x.dpy, nullptr, 0);
+        XFixesSetWindowShapeRegion(x.dpy, win_, ShapeInput, 0, 0, empty);
+        XFixesDestroyRegion(x.dpy, empty);
+        gc_ = XCreateGC(x.dpy, win_, 0, nullptr);
+        return true;
+    }
+
+    void destroy() {
+        if (win_ && x_ && x_->dpy) {
+            XFreeGC(x_->dpy, gc_);
+            XDestroyWindow(x_->dpy, win_);
+        }
+        win_ = 0;
+        visible_ = false;
+        freeBuffers();
+    }
+
+    void ensureSize(int w, int h) {
+        if (canvas_.width() == w && canvas_.height() == h) return;
+        canvas_.resize(w, h, nullptr);
+    }
+
+    void hide(bool dropBuffers = false) {
+        if (win_ && visible_) {
+            XUnmapWindow(x_->dpy, win_);
+            visible_ = false;
+        }
+        if (dropBuffers) freeBuffers();
+    }
+
+    // Presents the sprite's own canvas with a global opacity multiplier.
+    void present(double x, double y, uint8_t alpha = 255) {
+        presentPixels(canvas_.pixels(), canvas_.width(), canvas_.height(), x, y, alpha, true);
+    }
+
+    // Re-uploads only when `changed`; otherwise it is a plain window move.
+    void presentPixels(const uint32_t* px, int w, int h, double x, double y, uint8_t alpha, bool changed) {
+        if (!win_ || !px || w <= 0 || h <= 0) return;
+        int ix = static_cast<int>(std::lround(x)), iy = static_cast<int>(std::lround(y));
+        if (w != outW_ || h != outH_) {
+            outW_ = w;
+            outH_ = h;
+            out_.assign(static_cast<size_t>(w) * h, 0u);
+            XMoveResizeWindow(x_->dpy, win_, ix, iy, static_cast<unsigned>(w), static_cast<unsigned>(h));
+            dirtyTop_ = 0;
+            dirtyBottom_ = h;
+            changed = true;
+        } else if (ix != posX_ || iy != posY_) {
+            XMoveWindow(x_->dpy, win_, ix, iy);
+        }
+        posX_ = ix;
+        posY_ = iy;
+        if (!visible_) {
+            XMapWindow(x_->dpy, win_);
+            visible_ = true;
+            changed = true;
+            dirtyTop_ = 0;
+            dirtyBottom_ = h;
+        }
+        if (changed || alpha != lastAlpha_) {
+            composeRows(px, w, h, alpha);
+            lastAlpha_ = alpha;
+            upload(std::min(dirtyTop_, top_), std::max(dirtyBottom_, bottom_));
+            dirtyTop_ = top_;
+            dirtyBottom_ = bottom_;
+            if (!x_->composited()) applyBoundingShape();
+            else clearBoundingShape();
+        }
+    }
+
+    // Repaint after Expose (only happens without a compositor or right after mapping).
+    void onExpose() { if (visible_ && outH_ > 0) upload(0, outH_); }
+
+    cat::Canvas2D& canvas() { return canvas_; }
+    ::Window window() const { return win_; }
+    bool visible() const { return visible_; }
+    int width() const { return outW_; }
+    double x() const { return posX_; }
+    double y() const { return posY_; }
+
+private:
+    void freeBuffers() {
+        canvas_.resize(0, 0, nullptr);
+        std::vector<uint32_t>().swap(out_);
+        outW_ = outH_ = 0;
+    }
+
+    void composeRows(const uint32_t* px, int w, int h, uint32_t alpha) {
+        top_ = h;
+        bottom_ = 0;
+        uint32_t m = alpha + (alpha >> 7); // 0..256
+        for (int y = 0; y < h; ++y) {
+            const uint32_t* s = px + static_cast<size_t>(y) * w;
+            uint32_t* d = out_.data() + static_cast<size_t>(y) * w;
+            uint32_t any = 0;
+            for (int x = 0; x < w; ++x) {
+                uint32_t p = s[x];
+                uint32_t rb = (((p & 0x00FF00FFu) * m) >> 8) & 0x00FF00FFu;
+                uint32_t ag = (((p >> 8) & 0x00FF00FFu) * m) & 0xFF00FF00u;
+                d[x] = rb | ag;
+                any |= p;
+            }
+            if (any) {
+                top_ = std::min(top_, y);
+                bottom_ = y + 1;
+            }
+        }
+        if (top_ >= bottom_) top_ = bottom_ = 0;
+    }
+
+    void upload(int y0, int y1) {
+        if (y1 <= y0) return;
+        XImage img{};
+        img.width = outW_;
+        img.height = outH_;
+        img.format = ZPixmap;
+        img.data = reinterpret_cast<char*>(out_.data());
+        const uint16_t probe = 1;
+        img.byte_order = *reinterpret_cast<const uint8_t*>(&probe) ? LSBFirst : MSBFirst;
+        img.bitmap_bit_order = img.byte_order;
+        img.bitmap_unit = 32;
+        img.bitmap_pad = 32;
+        img.depth = 32;
+        img.bits_per_pixel = 32;
+        img.bytes_per_line = outW_ * 4;
+        if (!XInitImage(&img)) return;
+        XPutImage(x_->dpy, win_, gc_, &img, 0, y0, 0, y0, static_cast<unsigned>(outW_), static_cast<unsigned>(y1 - y0));
+    }
+
+    // Without a compositor there is no per-pixel alpha: cut the window to the solid silhouette instead.
+    void applyBoundingShape() {
+        std::vector<XRectangle> rects;
+        for (int y = top_; y < bottom_; ++y) {
+            const uint32_t* row = out_.data() + static_cast<size_t>(y) * outW_;
+            for (int x = 0; x < outW_;) {
+                if ((row[x] >> 24) < 96u) { ++x; continue; }
+                int s = x;
+                while (x < outW_ && (row[x] >> 24) >= 96u) ++x;
+                rects.push_back({short(s), short(y), static_cast<unsigned short>(x - s), 1});
+            }
+        }
+        XserverRegion r = XFixesCreateRegion(x_->dpy, rects.data(), static_cast<int>(rects.size()));
+        XFixesSetWindowShapeRegion(x_->dpy, win_, ShapeBounding, 0, 0, r);
+        XFixesDestroyRegion(x_->dpy, r);
+        shaped_ = true;
+    }
+
+    void clearBoundingShape() {
+        if (!shaped_) return;
+        XFixesSetWindowShapeRegion(x_->dpy, win_, ShapeBounding, 0, 0, None);
+        shaped_ = false;
+    }
+
+    X11Display* x_ = nullptr;
+    ::Window win_ = 0;
+    GC gc_ = nullptr;
+    cat::Canvas2D canvas_;
+    std::vector<uint32_t> out_;
+    int outW_ = 0, outH_ = 0;
+    int posX_ = -100, posY_ = -100;
+    int top_ = 0, bottom_ = 0;
+    int dirtyTop_ = 0, dirtyBottom_ = 0;
+    uint8_t lastAlpha_ = 255;
+    bool visible_ = false;
+    bool shaped_ = false;
+};
+
+// Draws the catnip wand / laser dot / resize arrow at the pointer. Hiding the native cursor is the caller's job.
+class CursorOverlay {
+public:
+    static constexpr double CANVAS = 36.0; // 32 logical units + 2 margin on each side
+    static constexpr double PAD = 2.0;
+
+    bool create(X11Display& x) { return sprite_.create(x, "CatCursor pointer"); }
+    void destroy() { sprite_.destroy(); }
+    void hide() { sprite_.hide(); }
+    LayeredSprite& sprite() { return sprite_; }
+
+    void update(cat::CursorStyle style, int qx, int qy, int resizeKind, double px, double py, double scale) {
+        if (std::fabs(scale - scale_) > 0.001) {
+            cache_.clear();
+            scale_ = scale;
+            shownKey_ = -1;
+        }
+        int key;
+        hotX_ = hotY_ = 16.0 + PAD;
+        bool red = style == cat::CursorStyle::LaserDot;
+        if (resizeKind >= 0) {
+            key = 100 + resizeKind + (red ? 10 : 0);
+        } else if (red) {
+            key = 200;
+        } else if (style == cat::CursorStyle::Dot) {
+            key = 201;
+        } else {
+            key = (qy + cat::LaserCursor::QY_HALF) * cat::LaserCursor::QX_CNT + qx + cat::LaserCursor::QX_HALF;
+            hotX_ = cat::LaserCursor::HOT_X + PAD;
+            hotY_ = cat::LaserCursor::HOT_Y + PAD;
+        }
+        auto it = cache_.find(key);
+        if (it == cache_.end()) {
+            it = cache_.emplace(key, cat::Canvas2D{}).first;
+            cat::Canvas2D& c = it->second;
+            int phys = static_cast<int>(std::lround(CANVAS * scale));
+            c.resize(phys, phys, nullptr);
+            c.clear();
+            double o = PAD * scale;
+            if (resizeKind >= 0) cat::LaserCursor::drawResizeArrow(c, o, o, scale, resizeKind, red);
+            else if (key == 200) cat::LaserCursor::drawLaserDot(c, o, o, scale);
+            else if (key == 201) cat::LaserCursor::drawDot(c, o, o, scale);
+            else cat::LaserCursor::drawCatnipWand(c, o, o, scale, double(qx) / cat::LaserCursor::QX_HALF,
+                                                  double(qy) / cat::LaserCursor::QY_HALF);
+        }
+        const cat::Canvas2D& c = it->second;
+        sprite_.presentPixels(c.pixels(), c.width(), c.height(), px - hotX_ * scale, py - hotY_ * scale, 255,
+                              key != shownKey_);
+        shownKey_ = key;
+    }
+
+    // Low-latency path: follow raw motion between animation frames without touching pixels.
+    void moveTo(double px, double py) {
+        if (!sprite_.visible() || shownKey_ < 0) return;
+        const cat::Canvas2D& c = cache_.at(shownKey_);
+        sprite_.presentPixels(c.pixels(), c.width(), c.height(), px - hotX_ * scale_, py - hotY_ * scale_, 255, false);
+    }
+
+private:
+    LayeredSprite sprite_;
+    std::map<int, cat::Canvas2D> cache_;
+    double scale_ = 0.0;
+    double hotX_ = 0.0, hotY_ = 0.0;
+    int shownKey_ = -1;
+};
+
+} // namespace catlinux

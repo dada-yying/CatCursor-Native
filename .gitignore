@@ -1,7 +1,9 @@
 # Build outputs, packaged binaries, and temporary files
 build/
 build_mac/
+build_linux/
 dist_mac/
+dist_linux/
 dist_win/
 CatCursor.exe
 *.zip

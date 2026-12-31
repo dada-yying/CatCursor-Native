@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CatCursor
+Name[zh_CN]=猫猫光标
+Comment=A tiny native desktop cat that chases your cursor
+Comment[zh_CN]=极低占用的原生桌宠，小猫追着你的光标跑
+Exec=catcursor
+Icon=catcursor
+Terminal=false
+Categories=Utility;Amusement;
+Keywords=cat;cursor;pet;猫;光标;桌宠;

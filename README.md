@@ -10,6 +10,8 @@
 - **Windows (x64)**：`CatCursor-Windows-x64.zip`（含 `CatCursor.exe` 与 `恢复系统指针.bat`）
 - **macOS 通用版（Intel + Apple Silicon）**：`CatCursor-macOS-Universal.zip`（单应用包 `CatCursor.app`，支持 macOS 12+，Intel 与 M1/M2/M3/M4 芯片均零转译原生运行）
 
+- **Ubuntu / Linux (x64)**：`catcursor_*_amd64.deb`（推荐，Ubuntu 22.04+）或便携包 `CatCursor-Linux-amd64.tar.gz`，详见 [Ubuntu / Linux 使用说明](#ubuntu--linux-使用说明)
+
 > 🍎 **macOS 首次打开提示**：由于应用未购买 Apple 开发者公证，首次从网络下载解压打开如遇到系统安全提示，在终端执行一次即可放行：
 > ```bash
 > xattr -dr com.apple.quarantine CatCursor.app
@@ -88,6 +90,33 @@ Windows 与 macOS 共享同一套纯 **C++20 核心渲染引擎与 22 动作状�
 
 ---
 
+## Ubuntu / Linux 使用说明
+
+```bash
+sudo apt install ./catcursor_*_amd64.deb
+```
+
+安装后在应用列表里打开「猫猫光标」，或在终端运行 `catcursor`。顶栏右侧会出现猫头图标，单击打开菜单。
+
+| 会话类型 | 支持情况 |
+| --- | --- |
+| **GNOME · Wayland**（Ubuntu 24.04 / 26.04 默认） | 支持。Wayland 不允许普通程序读取全局鼠标，所以安装包自带一个很小的 GNOME 扩展 `CatCursor Bridge`。**首次安装后请注销并重新登录一次**，扩展会在启动猫猫光标时自动启用。需要 GNOME 45+ |
+| **GNOME · Xorg**（登录界面右下角齿轮选择 “Ubuntu on Xorg”） | 完整支持，不需要扩展。Ubuntu 22.04 请使用此会话 |
+| 其他 X11 桌面（XFCE、KDE X11 等） | 使用标准 X11 接口，未逐一实测；托盘图标需要桌面支持 StatusNotifierItem |
+| 其他 Wayland 桌面（KDE、Sway 等） | 暂不支持全局跟随 |
+
+与 Windows / macOS 版的差异：
+
+- 透明度和跟随速度是菜单里的分档选项（Linux 托盘协议没有滑块控件）。
+- 没有「截图/录屏时隐藏」（X11 / Wayland 没有对应接口）；没有输入法候选框让位检测。
+- Wayland 会话下不支持：滚轮翻滚、文本区域/打字时自动半透明、粘贴动作、边框缩放“拔河”和系统忙碌转圈（合成器不向外提供这些信息）。
+
+常用命令：`catcursor --toggle`（暂停/恢复，可绑定快捷键）、`catcursor --quit`、`CATCURSOR_SCALE=1.5 catcursor`（手动指定缩放）。
+配置保存在 `~/.config/catcursor/preferences.txt`；若程序同目录已有 `preferences.txt` 则优先使用。
+程序退出或崩溃时，X server / GNOME 扩展会自动恢复系统指针。卸载：`sudo apt remove catcursor`。
+
+---
+
 ## 本地重新构建与验证
 
 ### Windows（需要 Visual Studio MSVC 工具链）
@@ -126,6 +155,19 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 # 离线导出花色动作样图与光标弯曲网格样图
 ./dist_mac/CatCursor.app/Contents/MacOS/CatCursor --render-samples build_mac/samples
 ./dist_mac/CatCursor.app/Contents/MacOS/CatCursor --render-cursors build_mac/cursors.png
+```
+
+### Ubuntu / Linux
+
+```bash
+sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev libxrandr-dev libxcursor-dev libxcomposite-dev libsystemd-dev
+
+# 编译并生成 dist_linux/ 下的 .deb 与便携 .tar.gz
+./build_linux.sh
+
+./dist_linux/catcursor --self-test
+./dist_linux/catcursor --bench 4
+./dist_linux/catcursor --render-samples build_linux/samples
 ```
 
 ---

@@ -1,0 +1,7 @@
+{
+  "uuid": "catcursor@nemo-tutu.github.io",
+  "name": "CatCursor Bridge",
+  "description": "Lets the native CatCursor desktop pet follow and replace the pointer in GNOME Wayland sessions. Does nothing unless CatCursor is running.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/Nemo-TuTu/CatCursor-Native"
+}

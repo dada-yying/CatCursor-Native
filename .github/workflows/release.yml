@@ -1,4 +1,4 @@
-name: Build & Release (Windows + macOS Universal)
+name: Build & Release (Windows + macOS Universal + Linux)
 
 on:
   push:
@@ -240,9 +240,48 @@ jobs:
           name: CatCursor-macOS-Universal
           path: dist_mac/CatCursor-macOS-Universal.zip
 
+  build-linux:
+    name: Linux (Ubuntu 22.04+ x64)
+    runs-on: ubuntu-22.04 # oldest supported release, so the package also installs on every newer one
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev \
+            libxrandr-dev libxcursor-dev libxcomposite-dev libsystemd-dev xvfb
+
+      - name: Build .deb & portable tarball
+        run: |
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            export APP_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ./build_linux.sh
+
+      - name: Run Linux self-test & verify no GPU / toolkit libraries
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./dist_linux/catcursor --self-test
+          if ldd ./dist_linux/catcursor | grep -E "libGL|libEGL|vulkan|libgtk|libQt|webkit"; then
+            echo "ERROR: unexpected GPU/toolkit library linked!"
+            exit 1
+          fi
+          sudo apt-get install -y ./dist_linux/catcursor_*.deb
+          catcursor --version
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: CatCursor-Linux
+          path: |
+            dist_linux/*.deb
+            dist_linux/*.tar.gz
+
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -268,11 +307,15 @@ jobs:
             gh release upload "$TAG" \
               release-assets/CatCursor-Windows-x64.zip \
               release-assets/CatCursor-macOS-Universal.zip \
+              release-assets/*.deb \
+              release-assets/*.tar.gz \
               --clobber
           else
             gh release create "$TAG" \
               release-assets/CatCursor-Windows-x64.zip \
               release-assets/CatCursor-macOS-Universal.zip \
+              release-assets/*.deb \
+              release-assets/*.tar.gz \
               --title "$TAG" \
               --generate-notes
           fi

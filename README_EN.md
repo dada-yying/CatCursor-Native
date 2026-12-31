@@ -10,6 +10,8 @@ Inspired by [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor
 - **Windows (x64)**: `CatCursor-Windows-x64.zip` (includes `CatCursor.exe` and `恢复系统指针.bat`)
 - **macOS Universal (Intel & Apple Silicon)**: `CatCursor-macOS-Universal.zip` (single `CatCursor.app` bundle for macOS 12+, running natively on both Intel and M1/M2/M3/M4 Macs with zero Rosetta translation)
 
+- **Ubuntu / Linux (x64)**: `catcursor_*_amd64.deb` (recommended, Ubuntu 22.04+) or the portable `CatCursor-Linux-amd64.tar.gz` — see [Ubuntu / Linux](#ubuntu--linux)
+
 > 🍎 **First Launch on macOS**: Because the app is ad-hoc signed rather than notarized with a paid Apple Developer ID, run this once in Terminal if macOS Gatekeeper blocks the downloaded app:
 > ```bash
 > xattr -dr com.apple.quarantine CatCursor.app
@@ -88,6 +90,33 @@ Windows and macOS share the exact same **pure C++20 software rendering pipeline 
 
 ---
 
+## Ubuntu / Linux
+
+```bash
+sudo apt install ./catcursor_*_amd64.deb
+```
+
+Open **CatCursor** from the app grid or run `catcursor`. A cat icon appears in the top bar; click it for the menu.
+
+| Session | Support |
+| --- | --- |
+| **GNOME on Wayland** (default on Ubuntu 24.04 / 26.04) | Supported. Wayland hides the global pointer from ordinary apps, so the package ships a tiny GNOME extension, `CatCursor Bridge`. **Log out and back in once after installing**; CatCursor then enables it automatically. Requires GNOME 45+ |
+| **GNOME on Xorg** ("Ubuntu on Xorg" on the login screen) | Fully supported, no extension needed. Use this on Ubuntu 22.04 |
+| Other X11 desktops (XFCE, KDE X11, ...) | Uses standard X11 interfaces, not individually tested; the tray icon needs StatusNotifierItem support |
+| Other Wayland desktops (KDE, Sway, ...) | Global following is not supported |
+
+Differences from Windows / macOS:
+
+- Opacity and follow speed are preset steps (the Linux tray protocol has no slider).
+- No "Hide from Screen Capture" (no such X11 / Wayland interface) and no IME candidate-bar yielding.
+- Not available on Wayland: scroll-wheel rolls, text/typing auto-fade, the paste animation, the window-resize tug-of-war and the busy spinner (the compositor does not expose that information).
+
+Handy commands: `catcursor --toggle` (pause/resume, bindable to a shortcut), `catcursor --quit`, `CATCURSOR_SCALE=1.5 catcursor` (force a scale).
+Settings live in `~/.config/catcursor/preferences.txt`; an existing `preferences.txt` beside the binary takes precedence.
+If the app exits or crashes, the X server / GNOME extension restores the system cursor automatically. Uninstall with `sudo apt remove catcursor`.
+
+---
+
 ## Building & Verifying Locally
 
 ### Windows (requires Visual Studio MSVC toolchain)
@@ -126,6 +155,19 @@ Builds, signs, and packages a single **Universal (`x86_64` + `arm64`)** `dist_ma
 # Export offline pose samples & elastic cursor bend sheet
 ./dist_mac/CatCursor.app/Contents/MacOS/CatCursor --render-samples build_mac/samples
 ./dist_mac/CatCursor.app/Contents/MacOS/CatCursor --render-cursors build_mac/cursors.png
+```
+
+### Ubuntu / Linux
+
+```bash
+sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev libxrandr-dev libxcursor-dev libxcomposite-dev libsystemd-dev
+
+# Build dist_linux/: .deb and portable .tar.gz
+./build_linux.sh
+
+./dist_linux/catcursor --self-test
+./dist_linux/catcursor --bench 4
+./dist_linux/catcursor --render-samples build_linux/samples
 ```
 
 ---
