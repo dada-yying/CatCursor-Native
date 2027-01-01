@@ -3,6 +3,7 @@
 // X11 / XWayland layer: click-through ARGB sprites, monitor metrics, cursor classification, input polling.
 // Pure CPU software pipeline (XPutImage) - no GL / Vulkan / toolkit is ever loaded.
 
+#include "mouse_play.h"
 #include "../src/canvas2d.h"
 #include "../src/laser.h"
 
@@ -642,7 +643,7 @@ private:
     bool shaped_ = false;
 };
 
-// Draws the catnip wand / laser dot / resize arrow at the pointer. Hiding the native cursor is the caller's job.
+// Draws the catnip wand / laser dot / little mouse / resize arrow at the pointer. Hiding the native cursor is the caller's job.
 class CursorOverlay {
 public:
     static constexpr double CANVAS = 36.0; // 32 logical units + 2 margin on each side
@@ -655,9 +656,7 @@ public:
 
     void update(cat::CursorStyle style, int qx, int qy, int resizeKind, double px, double py, double scale) {
         if (std::fabs(scale - scale_) > 0.001) {
-            cache_.clear();
-            scale_ = scale;
-            shownKey_ = -1;
+            clearCache(scale);
         }
         int key;
         hotX_ = hotY_ = 16.0 + PAD;
@@ -689,20 +688,49 @@ public:
         }
         const cat::Canvas2D& c = it->second;
         sprite_.presentPixels(c.pixels(), c.width(), c.height(), px - hotX_ * scale, py - hotY_ * scale, 255,
-                              key != shownKey_);
+                              key != shownKey_ || shown_ != &c);
         shownKey_ = key;
+        shown_ = &c;
+    }
+
+    // The little mouse is alive, so it is painted on demand instead of being cached.
+    void updateMouse(const MousePose& pose, long frame, double px, double py, double scale) {
+        if (std::fabs(scale - scale_) > 0.001) clearCache(scale);
+        hotX_ = hotY_ = MouseSprite::CANVAS * 0.5;
+        int phys = static_cast<int>(std::lround(MouseSprite::CANVAS * scale));
+        bool repaint = shown_ != &mouse_ || frame != mouseFrame_ || mouse_.width() != phys;
+        if (repaint) {
+            if (mouse_.width() != phys) mouse_.resize(phys, phys, nullptr);
+            mouse_.resetState();
+            mouse_.clear();
+            MouseSprite::draw(mouse_, hotX_ * scale, hotY_ * scale, scale, pose);
+            mouseFrame_ = frame;
+            shown_ = &mouse_;
+            shownKey_ = -1;
+        }
+        sprite_.presentPixels(mouse_.pixels(), phys, phys, px - hotX_ * scale, py - hotY_ * scale, 255, repaint);
     }
 
     // Low-latency path: follow raw motion between animation frames without touching pixels.
     void moveTo(double px, double py) {
-        if (!sprite_.visible() || shownKey_ < 0) return;
-        const cat::Canvas2D& c = cache_.at(shownKey_);
+        if (!sprite_.visible() || !shown_) return;
+        const cat::Canvas2D& c = *shown_;
         sprite_.presentPixels(c.pixels(), c.width(), c.height(), px - hotX_ * scale_, py - hotY_ * scale_, 255, false);
     }
 
 private:
+    void clearCache(double scale) {
+        shown_ = nullptr;
+        shownKey_ = -1;
+        cache_.clear();
+        scale_ = scale;
+    }
+
     LayeredSprite sprite_;
     std::map<int, cat::Canvas2D> cache_;
+    cat::Canvas2D mouse_;
+    const cat::Canvas2D* shown_ = nullptr; // what the window shows now: a cached cursor or the mouse
+    long mouseFrame_ = 0;
     double scale_ = 0.0;
     double hotX_ = 0.0, hotY_ = 0.0;
     int shownKey_ = -1;

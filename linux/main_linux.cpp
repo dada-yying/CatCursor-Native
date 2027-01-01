@@ -200,7 +200,7 @@ struct Settings {
         auto next = [&](auto valid, auto store) { int v = 0; if (f >> v && valid(v)) store(v); };
         auto range = [](int lo, int hi) { return [lo, hi](int v) { return v >= lo && v <= hi; }; };
         next([](int v) { return v == 0 || v == 30 || v == 60; }, [&](int v) { fpsCap = v; });
-        next(range(0, 4), [&](int v) {
+        next([](int v) { return (v >= 0 && v <= 4) || v == kMouseCursorStyle; }, [&](int v) {
             cursorStyle = v == 2 ? cat::CursorStyle::CatnipWand : static_cast<cat::CursorStyle>(v);
         });
         next(range(0, 1), [&](int v) { autoPauseFullscreen = v; });
@@ -291,6 +291,9 @@ struct App {
     double wLastX = 0, wLastY = 0, wVx = 0, wVy = 0, wBx = 0, wBy = 0, wBvx = 0, wBvy = 0, wSwapMs = 0;
     int wQx = 0, wQy = 0;
 
+    // Little mouse pointer
+    MousePlay mouse;
+
     // Timing
     double lastTickMs = 0, nextFrameMs = 0, nextSlowMs = 0, nextRaiseMs = 0, lastOverlayMs = 0;
     double avgRenderMs = 2.0, fpsStartMs = 0, fpsWorstMs = 0, liveFps = 0, liveWorstMs = 0;
@@ -305,6 +308,7 @@ struct App {
     bool en() const { return cfg.langMode == LangMode::En || (cfg.langMode == LangMode::Auto && !isSystemChinese()); }
     std::string tr(const char* zh, const char* e) const { return en() ? e : zh; }
     double maxAlpha() const { return 255.0 * std::clamp(cfg.opacityPct, 20, 100) / 100.0; }
+    bool mouseActive() const { return cfg.cursorStyle == static_cast<cat::CursorStyle>(kMouseCursorStyle); }
     bool wandActive() const { return cfg.cursorStyle == cat::CursorStyle::CatnipWand; }
 
     // ---- Preferences: preferences.txt next to the binary wins (portable), otherwise ~/.config/catcursor ----
@@ -438,7 +442,8 @@ struct App {
             return;
         }
         bool wasVisible = cursor.sprite().visible();
-        cursor.update(cfg.cursorStyle, wQx, wQy, kind, ptr.x, ptr.y, scale);
+        if (mouseActive() && kind < 0) cursor.updateMouse(mouse.pose(), mouse.frameKey(), ptr.x, ptr.y, scale);
+        else cursor.update(cfg.cursorStyle, wQx, wQy, kind, ptr.x, ptr.y, scale);
         if (!wasVisible) restack();
     }
 
@@ -497,6 +502,8 @@ struct App {
         ensureController(now);
         lastMoveMs = now;
         resetDrag();
+        endMouseGame();
+        if (cfg.funAnimations && !textHover) mouse.onClick();
         hasOrigin = true;
         originX = ptr.x;
         originY = ptr.y;
@@ -530,6 +537,8 @@ struct App {
             updateMonitor(ptr.x, ptr.y);
             ensureController(now);
             lastMoveMs = now;
+            endMouseGame();
+            if (cfg.funAnimations && !textHover) mouse.onClick();
             ctrl->press(button == 3 ? cat::PawSide::Right : cat::PawSide::Both, dipX(ptr.x), dipY(ptr.y), now);
         }
         wake(now);
@@ -537,6 +546,7 @@ struct App {
 
     void onScroll(int button, double now) {
         if (suspended || !ctrl || ptr.overShellUi) return;
+        endMouseGame();
         static constexpr double d[4][2] = {{0, -120}, {0, 120}, {-120, 0}, {120, 0}};
         ctrl->scroll(d[button - 4][0], d[button - 4][1], now);
         lastMoveMs = now;
@@ -656,6 +666,30 @@ struct App {
         if ((qx != wQx || qy != wQy) && (toRest || now - wSwapMs >= 32.0)) {
             wQx = qx; wQy = qy;
             wSwapMs = now;
+        }
+    }
+
+    // ---- Little mouse ----
+
+    void endMouseGame() {
+        if (mouse.cancel() && ctrl) ctrl->drop();
+    }
+
+    void updateMouse(const cat::CatController::FrameOut& p, double dt, double now) {
+        if (!mouseActive()) return;
+        MousePlay::Input in;
+        in.x = dipX(ptr.x); in.y = dipY(ptr.y);
+        in.catX = p.x; in.catY = p.y;
+        in.catScale = p.scale;
+        in.catState = p.state;
+        in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
+                  !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0;
+        switch (mouse.update(in, dt)) {
+            case MousePlay::Action::SwatLeft: ctrl->trigger(cat::ClipId::PawLeft); break;
+            case MousePlay::Action::SwatRight: ctrl->trigger(cat::ClipId::PawRight); break;
+            case MousePlay::Action::Hold: ctrl->grab(0.0, 0.0); break;
+            case MousePlay::Action::LetGo: ctrl->drop(); break;
+            case MousePlay::Action::Nothing: break;
         }
     }
 
@@ -797,6 +831,7 @@ struct App {
         const auto& p = ctrl->update(dt, now);
         updateAmbient(p);
         updateWand(p.hotX, p.hotY, dt, now);
+        updateMouse(p, dt, now);
 
         double context = !cfg.fadeOnTextSelect ? 255.0 : textSelecting ? 58.0 : typing(now) ? 78.0 : textHover ? 125.0 : 255.0;
         catAlphaTarget = std::min(maxAlpha(), context);
@@ -894,7 +929,7 @@ struct App {
 
     void scheduleNext(double now) {
         bool fading = std::fabs(catAlpha - catAlphaTarget) > 1.5;
-        int tier = (ctrl && !yarnActive && !wandSettling() && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
+        int tier = (ctrl && !yarnActive && !wandSettling() && !(mouseActive() && mouse.lively()) && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
         if (pawsActive()) tier = std::min(tier, 1);
         int cap = mon.hz >= 100 ? 120 : 60;
         double slow = cap == 120 ? 7.0 : 13.0, ok = cap == 120 ? 4.8 : 9.5;
@@ -920,6 +955,7 @@ struct App {
         dropYarnNow();
         clearPaws();
         resetWand();
+        mouse.reset();
         hasPrevPt = textHover = false;
         textHoverSinceMs = textLeftSinceMs = 0.0;
         catAlpha = catAlphaTarget = maxAlpha();
@@ -1006,6 +1042,7 @@ struct App {
             sub(tr("全局透明度", "Opacity"), opacity),
             sub(tr("指针样式", "Cursor Style"), {
                 cur(tr("绿色逗猫棒", "Catnip Wand"), cat::CursorStyle::CatnipWand),
+                cur(tr("小老鼠", "Little Mouse"), static_cast<cat::CursorStyle>(kMouseCursorStyle)),
                 cur(tr("小红点激光笔", "Red Laser Dot"), cat::CursorStyle::LaserDot),
                 cur(tr("黑色圆点", "Black Dot"), cat::CursorStyle::Dot),
                 cur(tr("保留系统指针", "Native Cursor"), cat::CursorStyle::SystemNative)}),
@@ -1044,7 +1081,12 @@ struct App {
 
         if (in(CMD_COAT, 4)) cfg.coat = static_cast<cat::CatCoat>(id - CMD_COAT);
         else if (id == CMD_SIZE + 55 || id == CMD_SIZE + 78 || id == CMD_SIZE + 116) cfg.sizeVal = id - CMD_SIZE;
-        else if (in(CMD_CURSOR, 5)) { cfg.cursorStyle = static_cast<cat::CursorStyle>(id - CMD_CURSOR); resetWand(); }
+        else if (in(CMD_CURSOR, kMouseCursorStyle + 1)) {
+            endMouseGame();
+            mouse.reset();
+            cfg.cursorStyle = static_cast<cat::CursorStyle>(id - CMD_CURSOR);
+            resetWand();
+        }
         else if (in(CMD_YARN, 3)) {
             cfg.yarnMode = static_cast<YarnMode>(id - CMD_YARN);
             if (cfg.yarnMode == YarnMode::Disabled && yarnActive) {
@@ -1382,6 +1424,19 @@ int renderSamples(const std::string& dir) {
     yb.draw(c);
     c.restore();
     ok &= savePremulArgbAsPng(dir + "/yarn.png", c.pixels(), S, S, true);
+    const std::pair<const char*, MouseMood> moods[] = {
+        {"calm", MouseMood::Calm}, {"alert", MouseMood::Alert}, {"hit", MouseMood::Hit}, {"caught", MouseMood::Caught},
+        {"escaping", MouseMood::Escaping}, {"friends", MouseMood::Friends}, {"asleep", MouseMood::Asleep}};
+    for (const auto& [name, mood] : moods) {
+        MousePose p;
+        p.mood = mood;
+        p.time = 1.1;
+        p.moodTime = 0.6;
+        c.resetState();
+        c.clear();
+        MouseSprite::draw(c, S * 0.5, S * 0.5, 4.0, p);
+        ok &= savePremulArgbAsPng(dir + "/mouse_" + name + ".png", c.pixels(), S, S, true);
+    }
     std::printf("%s %s\n", ok ? "Rendered samples to" : "FAILED writing samples to", dir.c_str());
     return ok ? 0 : 1;
 }
@@ -1424,7 +1479,7 @@ int selfTest() {
     check(finite, "All clips evaluate to finite poses");
 
     Settings a, b;
-    a.coat = cat::CatCoat::Jianzhou; a.sizeVal = 116; a.fpsCap = 60; a.cursorStyle = cat::CursorStyle::Dot;
+    a.coat = cat::CatCoat::Jianzhou; a.sizeVal = 116; a.fpsCap = 60; a.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
     a.yarnMode = YarnMode::Disabled; a.langMode = LangMode::En; a.opacityPct = 70; a.followSpeed = 180;
     a.showPawprints = true; a.showPawPads = false; a.hideFromCapture = 1; a.fadeOnTextSelect = false;
     char tmp[] = "/tmp/catcursor-selftest-XXXXXX";
@@ -1499,6 +1554,41 @@ int selfTest() {
             app.onButton(1, true, t);
             step(5);
             check(app.resizeTug && !app.yarnActive, "Window border drag becomes tug-of-war");
+            app.onButton(1, false, t);
+            app.sysCursor = {};
+            app.ptr.buttons = 0;
+
+            // The mouse game, with the real cat: it catches a resting mouse, and lets go when the mouse runs.
+            app.cfg.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
+            bool swatted = false, caught = false, friends = false, escaped = false;
+            auto rest = [&](int frames) {
+                for (int i = 0; i < frames; ++i) {
+                    step(0);
+                    MouseMood m = app.mouse.pose().mood;
+                    swatted |= m == MouseMood::Hit;
+                    caught |= m == MouseMood::Caught;
+                    friends |= m == MouseMood::Friends;
+                    escaped |= m == MouseMood::Escaping;
+                }
+            };
+            for (int i = 0; i < 40; ++i) step(5);
+            rest(560);
+            check(app.mouseActive() && swatted && caught && friends && !escaped && !app.mouse.holding(),
+                  "Mouse game: resting mouse is swatted, held, then let go as a friend");
+            app.mouse.reset();
+            caught = friends = escaped = false;
+            for (int i = 0; i < 40; ++i) step(-5);
+            for (int i = 0; i < 400 && !app.mouse.holding(); ++i) rest(1);
+            bool held = app.mouse.holding();
+            for (int i = 0; i < 12; ++i) step(8);
+            rest(1);
+            check(held && escaped && !app.mouse.holding(), "Mouse game: a held mouse escapes when the pointer moves");
+            app.textHover = app.sysCursor.isText = true;
+            app.mouse.reset();
+            caught = swatted = false;
+            for (int i = 0; i < 40; ++i) step(5);
+            rest(300);
+            check(!caught && !swatted, "Mouse game: the cat leaves the mouse alone over text");
             app.shutdown();
             check(!app.cursorHidden, "Native cursor restored on shutdown");
         }

@@ -52,11 +52,26 @@ Not available on Wayland: scroll-wheel rolls, fading while typing, the paste ani
 | Scroll the wheel (X11 only) | Curls up and rolls |
 | Drag a window border (X11 only) | Joins in with a tug-of-war |
 
+### Play with the little mouse
+
+Choose **Little Mouse** under **Cursor Style** and the pointer becomes a mouse; the tip of its nose is where you click:
+
+| Action | Effect |
+| --- | --- |
+| Move the pointer | The mouse runs that way with the cat behind it |
+| Stop | The cat swats it twice, then pins it down with both paws while it sees stars |
+| Move while it is pinned | The mouse escapes and the chase goes on |
+| Keep still while it is pinned | The cat lets go and they make friends |
+| Click | The cat flattens the mouse with one paw |
+| Leave it alone | The cat falls asleep, and so does the mouse |
+
+The cat leaves the mouse alone while you are over text, selecting, typing (detected on X11 only) or dragging. With **Playful Animations** off, the mouse is just a pointer.
+
 ## Menu
 
 - **Cat Coat**: Black / Orange / Calico (default) / Jianzhou
 - **Cat Size** and **Opacity** (20%–100%)
-- **Cursor Style**: Catnip Wand (default) / Red Laser Dot / Black Dot / Native Cursor
+- **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
 - **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; the yarn ball can hide on file drags, always show, or be off
 - **Settings**:
   - Frame Rate Cap: Auto (up to 120 Hz) / 60 FPS / 30 FPS
