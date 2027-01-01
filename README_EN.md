@@ -51,6 +51,11 @@ Not available on Wayland: scroll-wheel rolls, fading while typing and the paste 
 | Copy | Picks up a tiny note |
 | Scroll the wheel (X11 only) | Curls up and rolls |
 | Drag a window border | Joins in with a tug-of-war |
+| Hold the left button still | The cat nuzzles the pointer and purrs until you let go |
+| Rest the wand / laser dot / black dot | Now and then the cat swats it twice: the feather swings; the dot cannot be caught, which puzzles the cat |
+| Leave it alone | The cat keeps itself busy: yawns, scratches, waves, makes biscuits, rolls belly up, dances, chases a butterfly; asleep, it dreams of fish |
+
+To see one right away, use **Play with the Cat** in the menu: feed a dried fish, release a butterfly, belly up, wave, dance, make biscuits. Move the pointer where you want it and stop; the cat starts once it sits. If you move early on, it waits and starts over when you stop again.
 
 ### Play with the little mouse
 
@@ -73,6 +78,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
 - **Cat Size** and **Opacity** (20%–100%)
 - **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
   - Except with the native cursor, the pointer changes with its purpose: double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
+- **Play with the Cat**: dried fish / butterfly / belly up / wave / dance / make biscuits
 - **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; the yarn ball can hide on file drags, always show, or be off
 - **Settings**:
   - Frame Rate Cap: Auto (up to 120 Hz) / 60 FPS / 30 FPS
