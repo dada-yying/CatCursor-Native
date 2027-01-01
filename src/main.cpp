@@ -915,7 +915,7 @@ UpdateCheckOutcome queryLatestReleaseWinHttp() {
             }
             HINTERNET hConn = pConn(hSess, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
             if (hConn) {
-                HINTERNET hReq = pReq(hConn, L"HEAD", L"/dada-yying/CatCursor-Native/releases/latest",
+                HINTERNET hReq = pReq(hConn, L"HEAD", L"/Nemo-TuTu/CatCursor-Native/releases/latest",
                                       nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
                 if (hReq) {
                     DWORD disableRedir = WINHTTP_DISABLE_REDIRECTS;
@@ -3669,7 +3669,7 @@ int runSelfTest(HINSTANCE hInst) {
     if (cat::compareSemVer("1.1.4", "v1.1.5") != -1 ||
         cat::compareSemVer("1.1.5", "v1.1.5") != 0 ||
         cat::compareSemVer("1.2.0", "v1.1.9") != 1 ||
-        cat::extractTagFromReleaseUrl("https://github.com/dada-yying/CatCursor-Native/releases/tag/v1.2.0") != "v1.2.0") {
+        cat::extractTagFromReleaseUrl("https://github.com/Nemo-TuTu/CatCursor-Native/releases/tag/v1.2.0") != "v1.2.0") {
         followSpeedOk = false;
     }
 

@@ -1,4 +1,4 @@
-name: Build & Release (Windows + macOS Universal + Linux)
+name: Build & Release (Ubuntu / Linux)
 
 on:
   push:
@@ -14,232 +14,6 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    name: Windows (x64 MSVC)
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Build CatCursor.exe (MSVC C++20)
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith('v')) {
-            $env:APP_VERSION = $env:GITHUB_REF_NAME.Substring(1)
-          }
-          powershell -ExecutionPolicy Bypass -File .\build.ps1
-
-      - name: Verify zero VEX/AVX instructions in user code (Issue #20)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -products * -property installationPath
-          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
-          $disasmFile = (Resolve-Path .\build).Path + '\disasm.txt'
-          $disBat = (Resolve-Path .\build).Path + '\disasm.bat'
-          "@echo off`r`ncall `"$vcvars`" >nul`r`ndumpbin /disasm `"$((Resolve-Path .\CatCursor.exe).Path)`" > `"$disasmFile`"`r`n" | Set-Content -Path $disBat -Encoding ASCII
-          cmd /c "`"$disBat`""
-          if ($LASTEXITCODE -ne 0 -or !(Test-Path $disasmFile)) { throw 'dumpbin /disasm failed' }
-
-          # Parse CatCursor.map to find exact address ranges of all .text functions compiled from main.obj,
-          # plus runtime CPUID dispatch flag addresses (_Avx2WmemEnabled / __isa_available) used by
-          # Windows SDK 10.0.26100+ inline <wchar.h> helpers (wmemcmp / wmemchr).
-          $mapPath = (Resolve-Path .\build\CatCursor.map).Path
-          $syms = New-Object System.Collections.Generic.List[object]
-          $cpuGuardHexes = New-Object System.Collections.Generic.HashSet[string]
-          foreach ($rawLine in [System.IO.File]::ReadLines($mapPath)) {
-            $line = $rawLine.TrimEnd()
-            if ($line -match '^\s*[0-9A-Fa-f]{4}:[0-9A-Fa-f]+\s+(_Avx2WmemEnabled\S*|__isa_available\S*)\s+([0-9A-Fa-f]{16})\s+') {
-              $h = ([Convert]::ToUInt64($Matches[2], 16)).ToString('X')
-              [void]$cpuGuardHexes.Add($h)
-            }
-            if ($line -match '^\s*0001:[0-9A-Fa-f]+\s+(\S+)\s+([0-9A-Fa-f]{16})\s+.*\s(\S+)$') {
-              $syms.Add([PSCustomObject]@{
-                Addr = [Convert]::ToUInt64($Matches[2], 16)
-                Name = $Matches[1]
-                Obj  = $Matches[3]
-              })
-            }
-          }
-          $sorted = @($syms | Sort-Object Addr)
-          $userRanges = New-Object System.Collections.Generic.List[object]
-          for ($i = 0; $i -lt $sorted.Count; $i++) {
-            $obj = $sorted[$i].Obj
-            if (($obj -ieq 'main.obj') -or ($obj -ilike '*\main.obj')) {
-              $j = $i + 1
-              while ($j -lt $sorted.Count -and $sorted[$j].Addr -eq $sorted[$i].Addr) { $j++ }
-              $endAddr = if ($j -lt $sorted.Count) { $sorted[$j].Addr } else { $sorted[$i].Addr + 0x10000 }
-              if ($endAddr -gt $sorted[$i].Addr -and
-                  ($userRanges.Count -eq 0 -or $sorted[$i].Addr -ge $userRanges[$userRanges.Count - 1].End)) {
-                $userRanges.Add([PSCustomObject]@{ Start = $sorted[$i].Addr; End = $endAddr; Name = $sorted[$i].Name })
-              }
-            }
-          }
-          if ($userRanges.Count -lt 20) {
-            throw "Map parsing found only $($userRanges.Count) main.obj functions; refusing to skip VEX audit."
-          }
-
-          # Scan disassembled instructions strictly within main.obj ranges for any VEX/EVEX (C4/C5/62 + v*).
-          # Policy:
-          #  - ALL user/STL functions in main.obj MUST contain 0 VEX/AVX/EVEX instructions.
-          #  - Windows SDK 10.0.26100+ <wchar.h> inline wmemcmp/wmemchr COMDATs are permitted ONLY if
-          #    every VEX instruction appears strictly AFTER reading _Avx2WmemEnabled/__isa_available
-          #    followed by a conditional jump (catching any MSVC 14.52 prologue-hoisting bug).
-          $rangeIdx = 0
-          $curRangeIdx = -1
-          $curSawGuardLoad = $false
-          $curSawGuardBranch = $false
-          $curLogged = $false
-          $curTrace = New-Object System.Collections.Generic.List[string]
-          $insCount = 0
-          $guardedUcrtVex = 0
-          $guardedSummary = New-Object System.Collections.Generic.List[string]
-          $violations = New-Object System.Collections.Generic.List[string]
-          $reIns = [regex]::new('^\s*([0-9A-F]{8,16}):\s+([0-9A-F]{2})(?:\s+[0-9A-F]{2})*\s+([a-z][a-z0-9]*)(.*)$')
-          foreach ($line in [System.IO.File]::ReadLines($disasmFile)) {
-            $m = $reIns.Match($line)
-            if (!$m.Success) { continue }
-            $addr = [Convert]::ToUInt64($m.Groups[1].Value, 16)
-            while ($rangeIdx -lt $userRanges.Count -and $addr -ge $userRanges[$rangeIdx].End) { $rangeIdx++ }
-            if ($rangeIdx -ge $userRanges.Count) { break }
-            if ($addr -lt $userRanges[$rangeIdx].Start) { continue }
-            if ($rangeIdx -ne $curRangeIdx) {
-              $curRangeIdx = $rangeIdx
-              $curSawGuardLoad = $false
-              $curSawGuardBranch = $false
-              $curLogged = $false
-              $curTrace.Clear()
-            }
-            $insCount++
-            $fnName = $userRanges[$rangeIdx].Name
-            $isUcrtWmem = ($fnName -ceq 'wmemcmp' -or $fnName -ceq 'wmemchr')
-            $b0 = $m.Groups[2].Value
-            $mnem = $m.Groups[3].Value
-            $ops = $m.Groups[4].Value
-            if ($isUcrtWmem) {
-              if ($curTrace.Count -lt 60) { $curTrace.Add("  $($m.Groups[1].Value): $mnem$ops") }
-              if (!$curSawGuardLoad) {
-                foreach ($gh in $cpuGuardHexes) {
-                  if ($ops.IndexOf($gh, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    $curSawGuardLoad = $true
-                    break
-                  }
-                }
-              } elseif (!$curSawGuardBranch -and $mnem -cmatch '^j(?!mp$)') {
-                $curSawGuardBranch = $true
-              }
-            }
-            if (($b0 -eq 'C4' -or $b0 -eq 'C5' -or $b0 -eq '62') -and $mnem.StartsWith('v')) {
-              if ($isUcrtWmem -and $curSawGuardBranch) {
-                $guardedUcrtVex++
-                if (!$curLogged) {
-                  $curLogged = $true
-                  $guardedSummary.Add("$fnName (guarded by _Avx2WmemEnabled/__isa_available + conditional jump):")
-                  foreach ($tl in $curTrace) { $guardedSummary.Add($tl) }
-                }
-              } else {
-                $reason = if ($isUcrtWmem) { 'UNGUARDED prologue VEX before _Avx2WmemEnabled branch' } else { 'VEX in user function' }
-                $violations.Add("0x$($m.Groups[1].Value) ($fnName) [$reason]: $mnem$ops")
-              }
-            }
-          }
-          Write-Host "CPUID guard symbol address(es): $($cpuGuardHexes -join ', ')"
-          Write-Host "Audited $($userRanges.Count) main.obj functions ($insCount instructions): $($violations.Count) unguarded VEX violations, $guardedUcrtVex CPUID-guarded UCRT <wchar.h> AVX2 instructions."
-          if ($guardedSummary.Count -gt 0) {
-            Write-Host "Verified CPUID-guarded UCRT helper disassembly:"
-            $guardedSummary | ForEach-Object { Write-Host $_ }
-          }
-          if ($insCount -lt 1000) {
-            throw "Disassembly audit saw too few user instructions ($insCount); check dumpbin format."
-          }
-          if ($violations.Count -gt 0) {
-            $violations | Select-Object -First 20 | ForEach-Object { Write-Host "::error::VEX violation: $_" }
-            throw "Found $($violations.Count) unguarded VEX/AVX instructions in user code (breaks non-AVX CPUs)!"
-          }
-
-      - name: Run Windows self-test
-        shell: pwsh
-        run: |
-          $proc = Start-Process -FilePath .\CatCursor.exe -ArgumentList '--self-test' -Wait -PassThru
-          if (Test-Path .\test.log) { Get-Content .\test.log }
-          if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
-
-      - name: Package CatCursor-Windows-x64.zip (UTF-8 filenames)
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          New-Item -ItemType Directory -Force -Path dist_win | Out-Null
-          Copy-Item .\CatCursor.exe, .\恢复系统指针.bat, .\LICENSE dist_win\
-          $zipPath = Join-Path (Get-Location).Path 'CatCursor-Windows-x64.zip'
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          [System.IO.Compression.ZipFile]::CreateFromDirectory(
-            (Resolve-Path .\dist_win).Path,
-            $zipPath,
-            [System.IO.Compression.CompressionLevel]::Optimal,
-            $false,
-            [System.Text.Encoding]::UTF8
-          )
-          $za = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-          try {
-            $names = @($za.Entries | ForEach-Object { $_.FullName })
-            $names | ForEach-Object { Write-Host "ZIP entry: $_" }
-            if ($names -notcontains '恢复系统指针.bat') {
-              throw 'UTF-8 filename verification failed for 恢复系统指针.bat'
-            }
-          } finally {
-            $za.Dispose()
-          }
-          Get-Item $zipPath
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: CatCursor-Windows-x64
-          path: CatCursor-Windows-x64.zip
-
-  build-macos:
-    name: macOS Universal (Intel + Apple Silicon)
-    runs-on: macos-15-intel
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Build & sign Universal CatCursor.app
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$TAG" == v* ]]; then
-            VER="${TAG#v}"
-            BUILD_NUM="${VER//./}"
-            export APP_VERSION="$VER"
-            export APP_BUILD="$BUILD_NUM"
-          fi
-          chmod +x ./build_mac.sh
-          ./build_mac.sh
-
-      - name: Verify Universal binary, zero GPU frameworks & offline renderer
-        run: |
-          BIN="./dist_mac/CatCursor.app/Contents/MacOS/CatCursor"
-          lipo -info "$BIN" | grep -q "x86_64"
-          lipo -info "$BIN" | grep -q "arm64"
-          codesign --verify --deep --strict --verbose=2 ./dist_mac/CatCursor.app
-          if otool -L "$BIN" | grep -E "MetalKit|WebKit|JavaScriptCore"; then
-            echo "ERROR: unexpected GPU/WebKit framework linked!"
-            exit 1
-          fi
-          "$BIN" --render-samples build_mac/ci_samples
-          "$BIN" --render-cursors build_mac/ci_cursors.png
-          test -f build_mac/ci_samples/22_yarn.png
-          test -f build_mac/ci_cursors.png
-
-      - name: Upload macOS artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: CatCursor-macOS-Universal
-          path: dist_mac/CatCursor-macOS-Universal.zip
-
   build-linux:
     name: Linux (Ubuntu 22.04+ x64)
     runs-on: ubuntu-22.04 # oldest supported release, so the package also installs on every newer one
@@ -281,7 +55,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -305,15 +79,11 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
-              release-assets/CatCursor-Windows-x64.zip \
-              release-assets/CatCursor-macOS-Universal.zip \
               release-assets/*.deb \
               release-assets/*.tar.gz \
               --clobber
           else
             gh release create "$TAG" \
-              release-assets/CatCursor-Windows-x64.zip \
-              release-assets/CatCursor-macOS-Universal.zip \
               release-assets/*.deb \
               release-assets/*.tar.gz \
               --title "$TAG" \

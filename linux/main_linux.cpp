@@ -132,6 +132,9 @@ void spawnDetached(const std::vector<std::string>& args) {
     if (pid > 0) waitpid(pid, nullptr, 0);
 }
 
+// The Linux version is released separately from the Windows / macOS app (see src/app_version.h for theirs).
+constexpr const char* kLinuxReleasesUrl = "https://github.com/dada-yying/CatCursor-Native/releases/latest";
+
 enum class YarnMode : int { Always = 0, HideOnFileDrag = 1, Disabled = 2 };
 enum class LangMode : int { Auto = 0, Zh = 1, En = 2 };
 
@@ -1080,7 +1083,7 @@ struct App {
             sigprocmask(SIG_SETMASK, &none, nullptr);
             dup2(p[1], STDOUT_FILENO);
             execlp("curl", "curl", "-sS", "-o", "/dev/null", "-m", "8", "-A", "CatCursor-Updater/1.0",
-                   "-w", "%{redirect_url}", cat::kReleasesLatestUrl, static_cast<char*>(nullptr));
+                   "-w", "%{redirect_url}", kLinuxReleasesUrl, static_cast<char*>(nullptr));
             _exit(127);
         }
         ::close(p[1]);
@@ -1101,7 +1104,7 @@ struct App {
         if (tag.empty()) {
             bus.notify(tr("暂时无法连接到 GitHub", "Could Not Reach GitHub"),
                        tr("已尝试在浏览器中打开发布页。", "Opening the releases page in your browser instead."));
-            spawnDetached({"xdg-open", cat::kReleasesLatestUrl});
+            spawnDetached({"xdg-open", kLinuxReleasesUrl});
         } else if (cat::compareSemVer(cat::kAppVersion, tag) < 0) {
             bus.notify(tr("发现新版本 ", "New version available: ") + tag, tr("当前版本 ", "Current version: ") + cur);
             spawnDetached({"xdg-open", updateOut});
