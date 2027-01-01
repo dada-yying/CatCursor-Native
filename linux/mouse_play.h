@@ -12,10 +12,22 @@ namespace catlinux {
 // Style id stored in the preferences; the shared styles in src/laser.h use 0..4.
 inline constexpr int kMouseCursorStyle = 10;
 
+// How much of its back the cat shows for a yaw: 0 = not at all, 1 = it faces up the screen. Spins and rolls do not count.
+inline double catAway(double yaw, std::string_view state) {
+    if (state != "walk" && state != "run" && state != "idle" && state.substr(0, 3) != "paw" && state != "meow") return 0.0;
+    double u = std::clamp((-std::cos(yaw) - 0.1) / 0.65, 0.0, 1.0);
+    return u * u * (3.0 - 2.0 * u);
+}
+
+// Seen from behind, the cat's body rises over the spot in front of its paws and covers the pointer. Drawing the cat
+// this much lower keeps the pointer just ahead of its ears. Measured from the rendered silhouettes.
+inline double catDropFor(double away, double catScale) { return away * (80.0 * catScale + 14.0); }
+
 enum class MouseMood { Calm, Alert, Hit, Caught, Escaping, Friends, Asleep };
 
 struct MousePose {
-    double heading = -2.2;    // direction the nose points to, radians, 0 = right, screen Y down
+    static constexpr double REST_HEADING = -2.2; // up and to the left, like an ordinary arrow
+    double heading = REST_HEADING; // direction the nose points to, radians, 0 = right, screen Y down
     double gait = 0.0;        // leg cycle
     double run = 0.0;         // 0 = standing, 1 = running
     double squash = 0.0;      // 0..1, flattened by a paw
@@ -53,6 +65,7 @@ public:
     void reset() {
         cancel();
         inited_ = false;
+        vx_ = vy_ = swing_ = swingV_ = 0.0;
         hitIn_ = swatCooldown_ = holdCooldown_ = 0.0;
         pose_ = {};
     }
@@ -64,16 +77,6 @@ public:
         else hitIn_ = kPawTravel;
     }
 
-    // How much of its back the cat shows for a yaw (0 = facing the viewer). Spins and rolls do not count.
-    static double awayFor(double yaw, std::string_view state) {
-        if (state != "walk" && state != "run" && state != "idle" && state.substr(0, 3) != "paw" && state != "meow") return 0.0;
-        double u = std::clamp((-std::cos(yaw) - 0.1) / 0.65, 0.0, 1.0);
-        return u * u * (3.0 - 2.0 * u);
-    }
-
-    // Seen from behind, the cat's body rises over the spot in front of its paws and would cover the mouse. Drawing
-    // the cat this much lower keeps the mouse running ahead of its ears. Measured from the rendered silhouettes.
-    static double dropFor(double away, double catScale) { return away * (80.0 * catScale + 14.0); }
 
     Action update(const Input& in, double dt) {
         dt = std::clamp(dt, 0.001, 0.05);
@@ -106,7 +109,7 @@ public:
 
     // Needs a fresh frame soon (used for pacing and to skip identical repaints).
     bool lively() const {
-        return pose_.run > 0.02 || pose_.squash > 0.0 || hitIn_ > 0.0 ||
+        return pose_.run > 0.02 || swing_ != 0.0 || pose_.squash > 0.0 || hitIn_ > 0.0 ||
                (pose_.mood != MouseMood::Calm && pose_.mood != MouseMood::Asleep);
     }
 
@@ -137,11 +140,16 @@ private:
         pose_.run += (std::min(1.0, speed / 220.0) - pose_.run) * (1.0 - std::exp(-dt / 0.07));
         if (pose_.run < 0.01) pose_.run = 0.0;
         pose_.gait = std::fmod(pose_.gait + std::min(step, 40.0) / 26.0, 1.0);
-        // Turn towards the way it runs; slow, precise movements leave the direction alone.
-        if (speed > 70.0 && !holding_) {
-            double diff = std::remainder(std::atan2(vy_, vx_) - pose_.heading, cat::TAU);
-            pose_.heading = std::remainder(pose_.heading + diff * (1.0 - std::exp(-dt / 0.07)), cat::TAU);
+        // The direction stays put, so that it handles like an arrow; only the body swings back a little under way.
+        double to = holding_ || speed < 40.0 ? 0.0 : 0.26 * std::tanh(vx_ / 900.0) - 0.13 * std::tanh(vy_ / 900.0);
+        constexpr double om = 17.0, ze = 0.8;
+        int sub = std::max(1, static_cast<int>(std::ceil(dt / 0.008)));
+        for (int i = 0; i < sub; ++i) {
+            swingV_ += (om * om * (to - swing_) - 2.0 * ze * om * swingV_) * dt / sub;
+            swing_ += swingV_ * dt / sub;
         }
+        if (to == 0.0 && std::fabs(swing_) < 0.004 && std::fabs(swingV_) < 0.04) swing_ = swingV_ = 0.0;
+        pose_.heading = MousePose::REST_HEADING + swing_;
         if (std::hypot(in.x - stillX_, in.y - stillY_) > 6.0) {
             travelled_ += std::hypot(in.x - stillX_, in.y - stillY_);
             stillX_ = in.x; stillY_ = in.y;
@@ -212,6 +220,7 @@ private:
     double lastX_ = 0, lastY_ = 0, vx_ = 0, vy_ = 0;
     double stillX_ = 0, stillY_ = 0, still_ = 0, travelled_ = 0;
     double holdX_ = 0, holdY_ = 0;
+    double swing_ = 0, swingV_ = 0;
     double away_ = 0;
     bool near_ = false; // within the cat's reach
     double hitIn_ = 0, swatCooldown_ = 0, holdCooldown_ = 0;

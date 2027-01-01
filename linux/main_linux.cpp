@@ -293,7 +293,8 @@ struct App {
 
     // Little mouse pointer
     MousePlay mouse;
-    double catDrop = 0.0, catDropTarget = 0.0; // DIPs the cat is drawn lower so that it does not cover the mouse
+
+    double catDrop = 0.0, catDropTarget = 0.0; // DIPs the cat is drawn lower so that it does not cover the pointer
 
     // Timing
     double lastTickMs = 0, nextFrameMs = 0, nextSlowMs = 0, nextRaiseMs = 0, lastOverlayMs = 0;
@@ -676,19 +677,22 @@ struct App {
         if (mouse.cancel() && ctrl) ctrl->drop();
     }
 
-    void updateMouse(const cat::CatController::FrameOut& p, double dt, double now) {
-        bool chasing = mouseActive() && canReplaceCursor() && !dragging && !yarnActive && !filePush && !resizeTug;
-        double away = chasing ? MousePlay::awayFor(p.pose.root.yaw, p.state) : 0.0;
-        catDropTarget = std::min(MousePlay::dropFor(away, p.scale), std::max(0.0, viewH - 6.0 - p.y));
+    void updateCatDrop(const cat::CatController::FrameOut& p, double dt) {
+        bool chasing = !dragging && !yarnActive && !filePush && !resizeTug;
+        double away = chasing ? catAway(p.pose.root.yaw, p.state) : 0.0;
+        catDropTarget = std::min(catDropFor(away, p.scale), std::max(0.0, viewH - 6.0 - p.y));
         catDrop += (catDropTarget - catDrop) * (1.0 - std::exp(-dt / 0.11));
         if (std::fabs(catDrop - catDropTarget) < 0.3) catDrop = catDropTarget;
+    }
+
+    void updateMouse(const cat::CatController::FrameOut& p, double dt, double now) {
         if (!mouseActive()) return;
         MousePlay::Input in;
         in.x = dipX(ptr.x); in.y = dipY(ptr.y);
         in.catX = p.x; in.catY = p.y;
         in.catScale = p.scale;
         in.catState = p.state;
-        in.away = away;
+        in.away = catAway(p.pose.root.yaw, p.state);
         in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
                   !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0;
         switch (mouse.update(in, dt)) {
@@ -838,6 +842,7 @@ struct App {
         const auto& p = ctrl->update(dt, now);
         updateAmbient(p);
         updateWand(p.hotX, p.hotY, dt, now);
+        updateCatDrop(p, dt);
         updateMouse(p, dt, now);
 
         double context = !cfg.fadeOnTextSelect ? 255.0 : textSelecting ? 58.0 : typing(now) ? 78.0 : textHover ? 125.0 : 255.0;
@@ -1606,6 +1611,20 @@ int selfTest() {
             }
             check(lowest > 50.0 && swatted && !early,
                   "Mouse chase up the screen: cat stays below the mouse, swats only from the side");
+            app.endMouseGame();
+            bool ahead = true;
+            for (auto style : {cat::CursorStyle::CatnipWand, cat::CursorStyle::LaserDot, cat::CursorStyle::Dot, cat::CursorStyle::SystemNative}) {
+                app.cfg.cursorStyle = style;
+                app.ptr.y = app.mon.rect.top + 700;
+                rest(300);
+                double low = 0.0;
+                for (int i = 0; i < 45; ++i) { app.ptr.y -= 9; step(0); low = std::max(low, app.catDrop); }
+                for (int i = 0; i < 60; ++i) { rest(1); low = std::max(low, app.catDrop); }
+                rest(120);
+                ahead &= low > 50.0 && app.catDrop < 20.0;
+            }
+            app.cfg.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
+            check(ahead, "Chase up the screen: the cat does not cover any pointer style");
             app.textHover = app.sysCursor.isText = true;
             app.mouse.reset();
             caught = swatted = false;

@@ -54,11 +54,11 @@ Not available on Wayland: scroll-wheel rolls, fading while typing, the paste ani
 
 ### Play with the little mouse
 
-Choose **Little Mouse** under **Cursor Style** and the pointer becomes a mouse; the tip of its nose is where you click:
+Choose **Little Mouse** under **Cursor Style** and the pointer becomes a mouse; the tip of its nose is where you click, and it handles like an ordinary arrow:
 
 | Action | Effect |
 | --- | --- |
-| Move the pointer | The mouse runs that way with the cat behind it |
+| Move the pointer | The mouse runs with the cat behind it |
 | Stop | The cat swats it twice, then pins it down with both paws while it sees stars |
 | Move while it is pinned | The mouse escapes and the chase goes on |
 | Keep still while it is pinned | The cat lets go and they make friends |
