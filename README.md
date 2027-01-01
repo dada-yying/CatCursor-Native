@@ -109,7 +109,7 @@ sudo apt install ./catcursor_*_amd64.deb
 
 - 透明度和跟随速度是菜单里的分档选项（Linux 托盘协议没有滑块控件）。
 - 没有「截图/录屏时隐藏」（X11 / Wayland 没有对应接口）；没有输入法候选框让位检测。
-- Wayland 会话下不支持：滚轮翻滚、文本区域/打字时自动半透明、粘贴动作、边框缩放“拔河”和系统忙碌转圈（合成器不向外提供这些信息）。
+- Wayland 会话下不支持：滚轮翻滚、打字时自动半透明（移到文字上和拖选文字时的半透明可用）、粘贴动作、边框缩放“拔河”和系统忙碌转圈（合成器不向外提供这些信息）。
 
 常用命令：`catcursor --toggle`（暂停/恢复，可绑定快捷键）、`catcursor --quit`、`CATCURSOR_SCALE=1.5 catcursor`（手动指定缩放）。
 配置保存在 `~/.config/catcursor/preferences.txt`；若程序同目录已有 `preferences.txt` 则优先使用。

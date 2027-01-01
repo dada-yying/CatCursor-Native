@@ -2,7 +2,8 @@
 //
 // Wayland deliberately hides the global pointer from ordinary clients. This bridge gives the native
 // CatCursor process exactly what it needs and nothing else: pointer position, mouse button state,
-// "is this monitor fullscreen", and the ability to hide the hardware cursor while the cat is running.
+// "is this monitor fullscreen", the outline of the current cursor (so the cat can fade over text), and the
+// ability to hide the hardware cursor while the cat is running.
 // It never touches the keyboard or the clipboard contents. As soon as CatCursor leaves the bus,
 // polling stops and the cursor is shown again.
 
@@ -37,6 +38,13 @@ const IFACE = `
       <arg type="b" name="fullscreen"/>
       <arg type="b" name="shellUi"/>
     </signal>
+    <signal name="Cursor">
+      <arg type="u" name="width"/>
+      <arg type="u" name="height"/>
+      <arg type="i" name="hotX"/>
+      <arg type="i" name="hotY"/>
+      <arg type="ay" name="alpha"/>
+    </signal>
     <signal name="Selection">
       <arg type="u" name="kind"/>
     </signal>
@@ -52,6 +60,8 @@ const FAST_MS = 8;
 const CALM_MS = 33;
 const IDLE_MS = 500;
 const CALM_AFTER_US = 700 * 1000;
+const CURSOR_MS = 40;  // animated cursors change every frame; that is more than anyone needs
+const CURSOR_MAX = 256;
 
 export default class CatCursorBridge extends Extension {
     enable() {
@@ -67,6 +77,10 @@ export default class CatCursorBridge extends Extension {
 
         this._tracker = global.backend.get_cursor_tracker?.() ??
             Meta.CursorTracker.get_for_display(global.display);
+
+        this._cursorTimerId = 0;
+        this._cursorSerial = 0;
+        this._cursorId = this._tracker.connect('cursor-changed', () => this._queueCursor());
 
         this._selection = global.display.get_selection();
         this._selectionId = this._selection.connect('owner-changed', (_s, type, source) => {
@@ -86,6 +100,7 @@ export default class CatCursorBridge extends Extension {
     disable() {
         this._broadcast('Gone');
         this._reset();
+        this._tracker.disconnect(this._cursorId);
         this._selection.disconnect(this._selectionId);
         this._selection = null;
         this._dbus.unexport();
@@ -112,12 +127,18 @@ export default class CatCursorBridge extends Extension {
         } else {
             this._poll();
             this._setTimer(this._mode === MODE_ACTIVE ? FAST_MS : IDLE_MS);
+            this._queueCursor();
         }
         invocation.return_value(null);
     }
 
     _reset() {
         this._mode = MODE_OFF;
+        this._cursorSerial++;
+        if (this._cursorTimerId) {
+            GLib.source_remove(this._cursorTimerId);
+            this._cursorTimerId = 0;
+        }
         this._wantHide = false;
         this._setTimer(0);
         this._syncCursor(false);
@@ -172,6 +193,50 @@ export default class CatCursorBridge extends Extension {
         this._last = key;
         this._lastChangeUs = GLib.get_monotonic_time();
         this._emit('State', new GLib.Variant('(ddudddbb)', state));
+    }
+
+    _queueCursor() {
+        if (this._mode !== MODE_ACTIVE || this._cursorTimerId)
+            return;
+        this._cursorTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CURSOR_MS, () => {
+            this._cursorTimerId = 0;
+            this._sendCursor().catch(e => console.warn(`CatCursor: ${e}`));
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // Only the alpha channel leaves the shell: enough to tell an I-beam from an arrow.
+    async _sendCursor() {
+        const serial = ++this._cursorSerial;
+        const texture = this._tracker.get_sprite();
+        const w = texture?.get_width() ?? 0;
+        const h = texture?.get_height() ?? 0;
+        let args = [0, 0, 0, 0, new Uint8Array(0)];
+        if (w > 0 && h > 0 && w <= CURSOR_MAX && h <= CURSOR_MAX) {
+            const [hotX, hotY] = this._tracker.get_hot();
+            const stream = Gio.MemoryOutputStream.new_resizable();
+            const pixbuf = await new Promise((resolve, reject) => {
+                Shell.Screenshot.composite_to_stream(texture, 0, 0, w, h, 1, null, 0, 0, 1, stream, (_o, res) => {
+                    try {
+                        resolve(Shell.Screenshot.composite_to_stream_finish(res));
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+            });
+            const alpha = new Uint8Array(w * h);
+            if (pixbuf?.get_has_alpha()) {
+                const pixels = pixbuf.get_pixels();
+                const stride = pixbuf.get_rowstride();
+                for (let y = 0; y < h; y++) {
+                    for (let x = 0; x < w; x++)
+                        alpha[y * w + x] = pixels[y * stride + x * 4 + 3];
+                }
+            }
+            args = [w, h, hotX, hotY, alpha];
+        }
+        if (serial === this._cursorSerial && this._mode === MODE_ACTIVE)
+            this._emit('Cursor', new GLib.Variant('(uuiiay)', args));
     }
 
     _syncCursor(hide) {

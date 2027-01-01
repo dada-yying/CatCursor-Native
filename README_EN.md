@@ -109,7 +109,7 @@ Differences from Windows / macOS:
 
 - Opacity and follow speed are preset steps (the Linux tray protocol has no slider).
 - No "Hide from Screen Capture" (no such X11 / Wayland interface) and no IME candidate-bar yielding.
-- Not available on Wayland: scroll-wheel rolls, text/typing auto-fade, the paste animation, the window-resize tug-of-war and the busy spinner (the compositor does not expose that information).
+- Not available on Wayland: scroll-wheel rolls, auto-fade while typing (fading over text and while selecting text does work), the paste animation, the window-resize tug-of-war and the busy spinner (the compositor does not expose that information).
 
 Handy commands: `catcursor --toggle` (pause/resume, bindable to a shortcut), `catcursor --quit`, `CATCURSOR_SCALE=1.5 catcursor` (force a scale).
 Settings live in `~/.config/catcursor/preferences.txt`; an existing `preferences.txt` beside the binary takes precedence.

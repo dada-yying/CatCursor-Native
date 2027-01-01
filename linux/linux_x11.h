@@ -81,6 +81,45 @@ inline SystemCursorState classifyCursorName(const std::string& n) {
     return st;
 }
 
+// Recognises an I-beam (upright or rotated) by outline, for cursors that arrive without a name. Its ends are its
+// widest part or as wide as the stem; resize arrows, the look-alike, taper towards their tips.
+inline bool looksLikeTextCursor(int w, int h, int hotX, int hotY, const uint8_t* alpha) {
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (alpha[y * w + x] < 110) continue;
+            x0 = std::min(x0, x); x1 = std::max(x1, x);
+            y0 = std::min(y0, y); y1 = std::max(y1, y);
+        }
+    }
+    if (x1 < 0) return false;
+    bool rotated = x1 - x0 > y1 - y0;
+    int len = (rotated ? x1 - x0 : y1 - y0) + 1, wide = (rotated ? y1 - y0 : x1 - x0) + 1;
+    double hotAlong = rotated ? hotX - x0 : hotY - y0, hotAcross = rotated ? hotY - y0 : hotX - x0;
+    if (len < 8 || len < wide * 1.3) return false;
+    if (std::fabs(hotAlong - len * 0.5) > len * 0.25 || std::fabs(hotAcross - wide * 0.5) > std::max(2.0, wide * 0.3)) return false;
+    auto rowWidth = [&](int i) { // opaque extent across the long axis
+        int a = wide, b = -1;
+        for (int j = 0; j < wide; ++j) {
+            int px = rotated ? x0 + i : x0 + j, py = rotated ? y0 + j : y0 + i;
+            if (alpha[py * w + px] >= 110) { a = std::min(a, j); b = std::max(b, j); }
+        }
+        return b - a + 1;
+    };
+    int endRows = std::max(2, len / 8), head = 0, tail = 0, stem = 0;
+    for (int i = 0; i < endRows; ++i) {
+        head = std::max(head, rowWidth(i));
+        tail = std::max(tail, rowWidth(len - 1 - i));
+    }
+    for (int i = len * 3 / 10; i < len * 7 / 10; ++i) {
+        int r = rowWidth(i);
+        if (r <= 0) return false;
+        stem = std::max(stem, r);
+    }
+    if (head < wide * 0.7 || tail < wide * 0.7) return false;
+    return stem <= wide * 0.72 || len >= wide * 3; // serifs, or a plain bar
+}
+
 class X11Display {
 public:
     ::Display* dpy = nullptr;
@@ -91,7 +130,7 @@ public:
     int xiOpcode = -1;
     int xfixesEvent = 0;
     int randrEvent = 0;
-    Atom aClipboard = 0, aXdndSelection = 0;
+    Atom aClipboard = 0, aPrimary = XA_PRIMARY, aXdndSelection = 0;
 
     ~X11Display() { close(); }
 
@@ -126,6 +165,7 @@ public:
         aXdndSelection = atom("XdndSelection");
         aCompositor_ = atom(("_NET_WM_CM_S" + std::to_string(screen)).c_str());
         XFixesSelectSelectionInput(dpy, root, aClipboard, XFixesSetSelectionOwnerNotifyMask);
+        XFixesSelectSelectionInput(dpy, root, aPrimary, XFixesSetSelectionOwnerNotifyMask);
         XFixesSelectSelectionInput(dpy, root, aXdndSelection, XFixesSetSelectionOwnerNotifyMask);
         XFixesSelectCursorInput(dpy, root, XFixesDisplayCursorNotifyMask);
         for (KeySym ks : {XK_Shift_L, XK_Shift_R, XK_Control_L, XK_Control_R, XK_Alt_L, XK_Alt_R, XK_Super_L,
@@ -281,8 +321,13 @@ public:
         std::string name = ci->name ? ci->name : "";
         // Chromium / Electron upload cursors without a name: match pixels against the active Xcursor theme.
         if (name.empty()) name = matchThemeCursor(*ci);
-        XFree(ci);
         cursorState_ = classifyCursorName(name);
+        if (name.empty()) { // not from the theme at all: judge by shape
+            std::vector<uint8_t> alpha(size_t(ci->width) * ci->height);
+            for (size_t i = 0; i < alpha.size(); ++i) alpha[i] = static_cast<uint8_t>(ci->pixels[i] >> 24);
+            cursorState_.isText = looksLikeTextCursor(ci->width, ci->height, ci->xhot, ci->yhot, alpha.data());
+        }
+        XFree(ci);
         return cursorState_;
     }
 

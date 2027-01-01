@@ -43,6 +43,8 @@ public:
     std::function<void(int)> onCommand;
     std::function<void()> onActivate;                  // double click on the tray icon
     std::function<void(const BridgeState&)> onBridgeState;
+    // Cursor outline: width, height, hotspot x / y, alpha bytes (0 x 0 when there is no cursor)
+    std::function<void(int, int, int, int, const uint8_t*)> onBridgeCursor;
     std::function<void(int)> onBridgeSelection;        // 0 = clipboard, 1 = drag & drop started
     std::function<void(bool)> onBridgeAvailable;
 
@@ -479,6 +481,16 @@ private:
                 st.fullscreen = fs != 0;
                 st.shellUi = ui != 0;
                 s->onBridgeState(st);
+            }
+        } else if (std::strcmp(member, "Cursor") == 0) {
+            uint32_t w = 0, h = 0;
+            int32_t hx = 0, hy = 0;
+            const void* alpha = nullptr;
+            size_t n = 0;
+            if (sd_bus_message_read(m, "uuii", &w, &h, &hx, &hy) >= 0 &&
+                sd_bus_message_read_array(m, 'y', &alpha, &n) >= 0 && w <= 256 && h <= 256 && n == size_t(w) * h &&
+                s->onBridgeCursor) {
+                s->onBridgeCursor(int(w), int(h), hx, hy, static_cast<const uint8_t*>(alpha));
             }
         } else if (std::strcmp(member, "Selection") == 0) {
             uint32_t kind = 0;

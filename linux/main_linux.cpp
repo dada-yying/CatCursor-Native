@@ -464,6 +464,11 @@ struct App {
         yarnWin.hide(true);
     }
 
+    void dropYarn() { // also lets go of the ball the cat is holding
+        if (ctrl) ctrl->drop();
+        dropYarnNow();
+    }
+
     void beginFilePush() {
         filePush = true;
         filePushGrabbed = ctrl && ctrl->grab(0.0, 0.0);
@@ -552,6 +557,9 @@ struct App {
                 suppressYarn = true;
                 dropYarnNow();
                 beginResizeTug();
+            } else if (cfg.fadeOnTextSelect && sysCursor.isText) {
+                textSelecting = suppressYarn = true;
+                dropYarn();
             } else if (cfg.yarnMode == YarnMode::HideOnFileDrag && dndSincePress) {
                 suppressYarn = true;
                 dropYarnNow();
@@ -1104,6 +1112,14 @@ struct App {
 
     // ---- Events ----
 
+    // The app under the pointer just selected text: covers text areas that use a cursor we cannot recognise.
+    void onPrimarySelection(double now) {
+        if (!hasOrigin || !cfg.fadeOnTextSelect || suspended || resizeTug || filePush || textSelecting) return;
+        textSelecting = suppressYarn = true;
+        if (dragging) dropYarn();
+        wake(now);
+    }
+
     void onSelection(bool dnd, double now) {
         if (dnd) {
             dndSincePress = hasOrigin;
@@ -1145,6 +1161,7 @@ struct App {
         if (!wayland || ok == bridge) return;
         bridge = ok;
         haveBridgeState = false;
+        sysCursor = {};
         sentBridge = -1;
         if (!suspended) resumeInput();
         else if (ok) syncCursorVisibility();
@@ -1181,7 +1198,8 @@ struct App {
             } else if (ev.type == x.xfixesEvent + XFixesSelectionNotify) {
                 auto* se = reinterpret_cast<XFixesSelectionNotifyEvent*>(&ev);
                 // In bridge sessions the shell reports selections itself; avoid double triggers.
-                if (se->owner != None && !bridge) onSelection(se->selection == x.aXdndSelection, now);
+                if (se->owner != None && se->selection == x.aPrimary) onPrimarySelection(now);
+                else if (se->owner != None && !bridge) onSelection(se->selection == x.aXdndSelection, now);
             } else if (ev.type == x.randrEvent + RRScreenChangeNotify) {
                 XRRUpdateConfiguration(&ev);
                 reloadMonitors();
@@ -1228,6 +1246,12 @@ struct App {
         bus.onActivate = [this] { onCommand(CMD_TOGGLE); };
         bus.onBridgeState = [this](const BridgeState& st) { onBridge(st); };
         bus.onBridgeSelection = [this](int kind) { if (bridge) onSelection(kind == 1, nowMs()); };
+        bus.onBridgeCursor = [this](int w, int h, int hx, int hy, const uint8_t* alpha) {
+            if (!bridge) return;
+            sysCursor = {};
+            sysCursor.isText = looksLikeTextCursor(w, h, hx, hy, alpha);
+            if (!suspended) wake(nowMs());
+        };
         bus.onBridgeAvailable = [this](bool ok) { onBridgeAvailable(ok); };
         bus.startTray();
         if (!wayland) return;
@@ -1404,6 +1428,19 @@ int selfTest() {
     check(classifyCursorName("xterm").isText && classifyCursorName("watch").isBusy &&
           classifyCursorName("bottom_right_corner").resizeKind == 0 && classifyCursorName("left_ptr").resizeKind == -1,
           "Cursor name classification");
+    {
+        auto shape = [](std::vector<std::string> rows) {
+            int w = static_cast<int>(rows[0].size()), h = static_cast<int>(rows.size());
+            std::vector<uint8_t> alpha;
+            for (const auto& r : rows) for (char c : r) alpha.push_back(c == '#' ? 255 : 0);
+            return looksLikeTextCursor(w, h, w / 2, h / 2, alpha.data());
+        };
+        check(shape({"#######", "#######", "..###..", "..###..", "..###..", "..###..", "..###..", "..###..", "..###..",
+                     "..###..", "..###..", "#######", "#######"}) &&
+              !shape({"...#...", "..###..", ".#####.", "#######", "..###..", "..###..", "..###..", "..###..", "..###..",
+                      "#######", ".#####.", "..###..", "...#..."}),
+              "Cursor shape: I-beam recognised, resize arrow is not");
+    }
     check(cat::compareSemVer("1.1.4", "v1.1.5") == -1 &&
           cat::extractTagFromReleaseUrl("https://github.com/a/b/releases/tag/v1.2.0") == "v1.2.0", "Update tag parsing");
 
@@ -1436,6 +1473,20 @@ int selfTest() {
             app.ptr.buttons = 0;
             app.onButton(1, false, t);
             check(!app.filePush && !app.hasOrigin, "Release ends the drag");
+            app.ptr.buttons = Button1Mask;
+            app.sysCursor.isText = true;
+            app.onButton(1, true, t);
+            step(20);
+            for (int i = 0; i < 30; ++i) step(1);
+            check(app.textSelecting && !app.yarnActive && app.catAlpha < 64.0, "Text selection fades the cat, no yarn ball");
+            app.onButton(1, false, t);
+            app.sysCursor = {};
+            app.onButton(1, true, t);
+            step(20);
+            bool ball = app.yarnActive;
+            app.onPrimarySelection(t);
+            check(ball && app.textSelecting && !app.yarnActive, "Selection made by an app removes a launched yarn ball");
+            app.onButton(1, false, t);
             app.ptr.buttons = Button1Mask;
             app.sysCursor.resizeKind = 2;
             app.onButton(1, true, t);
