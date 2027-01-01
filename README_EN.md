@@ -53,7 +53,7 @@ Not available on Wayland: scroll-wheel rolls, fading while typing and the paste 
 | Drag a window border | Joins in with a tug-of-war |
 | Hold the left button still | The cat nuzzles the pointer and purrs until you let go |
 | Rest the wand / laser dot / black dot | Now and then the cat swats it twice: the feather swings; the dot cannot be caught, which puzzles the cat |
-| Leave it alone | The cat keeps itself busy: yawns, scratches, waves, makes biscuits, rolls belly up, dances, chases a butterfly; asleep, it dreams of fish |
+| Leave it alone | The cat keeps itself busy: yawns, scratches, waves, makes biscuits, rolls belly up, dances, chases a butterfly; after about 40 seconds it sleeps, dreams of fish and sometimes gets up to play. Over text it only does the quiet ones |
 
 To see one right away, use **Play with the Cat** in the menu: feed a dried fish, release a butterfly, belly up, wave, dance, make biscuits. Move the pointer where you want it and stop; the cat starts once it sits. If you move early on, it waits and starts over when you stop again.
 

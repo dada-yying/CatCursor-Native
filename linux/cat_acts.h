@@ -474,6 +474,7 @@ public:
         std::string_view state;     // CatController's state name
         double x = 0, y = 0;        // pointer, DIPs
         bool idle = true;           // the cat may start something by itself
+        bool quiet = false;         // ... but nothing that catches the eye: the pointer rests on text
         bool requests = true;       // it may do what the menu asked for
         bool press = false;         // a button is held down without dragging
         bool batPointer = false;    // the pointer is a toy (wand, laser, dot)
@@ -482,7 +483,7 @@ public:
     };
     enum class Command { Nothing, KeepSitting, SwatLeft, SwatRight };
 
-    explicit CatActs(uint32_t seed = 1) : rng_(seed | 1u) { nextIdle_ = 3.0; }
+    explicit CatActs(uint32_t seed = 1) : rng_(seed | 1u) { nextIdle_ = 1.0; }
 
     Act current() const { return act_; }
     bool playing() const { return act_ != Act::None; }
@@ -498,7 +499,7 @@ public:
         swats_ = 0;
         batCooldown_ = 0.0;
         wonder_ = false;
-        nextIdle_ = 3.0;
+        nextIdle_ = 1.0;
     }
 
     Command update(const Input& in, double dt) {
@@ -530,10 +531,18 @@ public:
             return start(running_);
         }
         if (!in.idle) { swats_ = 0; return Command::Nothing; }
-        if (Command c = bat(in, dt); c != Command::Nothing) return c;
+        if (Command c = in.quiet ? Command::Nothing : bat(in, dt); c != Command::Nothing) return c;
         if (wonder_ && sat_ > 0.1) { wonder_ = false; return start(Act::Puzzled); }
-        if (sat_ > 0.9 && nextIdle_ <= 0.0) return start(pick());
-        if (slept_ > 4.0 && nextIdle_ <= 0.0) return start(random() % 5 < 3 ? Act::Dream : pick());
+        // The controller lies down a moment after it sat down. While the user has only just stopped, the cat stays up
+        // instead and does a few things before it sleeps; later it gets up now and then, and in the end it only dreams.
+        if (sat_ > 0.1) {
+            if (nextIdle_ <= 0.0) return start(pick(in.quiet));
+            if (still_ < kAwake && (sat_ - dt <= 0.1 || (keep_ += dt) > 0.9)) {
+                keep_ = 0.0;
+                return Command::KeepSitting;
+            }
+        }
+        if (slept_ > 4.0 && nextIdle_ <= 0.0) return start(still_ > kDrowsy || random() % 3 == 0 ? Act::Dream : pick(in.quiet));
         return Command::Nothing;
     }
 
@@ -551,25 +560,32 @@ public:
     }
 
 private:
+    static constexpr double kAwake = 40.0, kDrowsy = 300.0; // seconds without moving the pointer
+
     uint32_t random() {
         rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5;
         return rng_;
     }
 
     // Every act once in random order before any of them comes again.
-    Act pick() {
+    Act pick(bool quiet) {
         for (;;) {
-            if (left_ == 0) {
-                for (int i = 1; i < static_cast<int>(Act::Count); ++i) {
-                    if (actMeta(static_cast<Act>(i)).idle) bag_[left_++] = static_cast<Act>(i);
-                }
+            size_t n = 0;
+            std::array<size_t, static_cast<size_t>(Act::Count)> ok{};
+            for (size_t i = 0; i < left_; ++i) {
+                bool loud = bag_[i] == Act::Dance || bag_[i] == Act::Butterfly;
+                if (bag_[i] != last_ && !(quiet && loud)) ok[n++] = i;
             }
-            size_t i = random() % left_;
-            Act a = bag_[i];
-            if (a == last_ && left_ > 1) continue;
-            bag_[i] = bag_[--left_];
-            if (a == last_) continue;
-            return a;
+            if (n > 0) {
+                size_t i = ok[random() % n];
+                Act a = bag_[i];
+                bag_[i] = bag_[--left_];
+                return a;
+            }
+            left_ = 0;
+            for (int i = 1; i < static_cast<int>(Act::Count); ++i) {
+                if (actMeta(static_cast<Act>(i)).idle) bag_[left_++] = static_cast<Act>(i);
+            }
         }
     }
 
@@ -599,11 +615,11 @@ private:
         if (weight_ <= 0.0) {
             weight_ = 0.0;
             act_ = running_ = Act::None;
-            nextIdle_ = 14.0 + random() % 14;
+            nextIdle_ = (still_ < kAwake ? 5.0 : 14.0) + random() % 7;
             return Command::Nothing;
         }
-        // The controller must not doze off underneath: the act ends in the pose it began with.
-        if (act_ == Act::Dream || leaving_ || over || (keep_ += dt) < 1.0) return Command::Nothing;
+        // The controller must not wash itself (0.45 s after it was told to sit) or doze off underneath.
+        if (act_ == Act::Dream || leaving_ || over || (keep_ += dt) < 0.3) return Command::Nothing;
         if (act_ == Act::Nuzzle && in.state != "sit") return Command::Nothing; // still standing: as soon as it sits
         keep_ = 0.0;
         return Command::KeepSitting;

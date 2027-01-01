@@ -721,7 +721,8 @@ struct App {
         in.state = p.state;
         in.x = dipX(ptr.x); in.y = dipY(ptr.y);
         in.requests = !busy && !typing(now);
-        in.idle = in.requests && cfg.funAnimations && !textHover && !ptr.overShellUi && sysCursor.resizeKind < 0;
+        in.idle = in.requests && cfg.funAnimations && !ptr.overShellUi && sysCursor.resizeKind < 0;
+        in.quiet = textHover; // the cat is see-through there
         in.press = hasOrigin && cfg.funAnimations && !busy && !originIsText && resizeKind < 0 && !textHover;
         in.batPointer = canReplaceCursor() && !mouseActive() && cfg.cursorStyle != cat::CursorStyle::SystemNative && sysCursor.special < 0;
         in.unreachable = !wandActive();
@@ -1799,15 +1800,48 @@ int selfTest() {
             for (int i = 0; i < 400 && !app.acts.playing(); ++i) rest(1);
             check(dancing && stopped && app.acts.current() == Act::Dance, "Acts: moving the pointer interrupts one from the menu, resting resumes it");
             settle();
-            bool seen[static_cast<int>(Act::Count)] = {};
+            // Counts what it does by itself, from start to end, in the given time; `text`: with the pointer resting on text.
+            auto watchRest = [&](int seconds, bool text, int* seen) {
+                int n = 0;
+                Act last{};
+                double lastT = 0.0;
+                for (int i = 0; i < seconds * 20; ++i) {
+                    app.sysCursor.isText = text;
+                    step(0);
+                    Act a = app.acts.current();
+                    if (a != last && last != Act{} && lastT >= actMeta(last).seconds) { ++seen[static_cast<int>(last)]; n += last != Act::Dream; }
+                    last = a;
+                    lastT = app.acts.time();
+                }
+                app.sysCursor = {};
+                return n;
+            };
+            int seen[static_cast<int>(Act::Count)] = {}, onText[static_cast<int>(Act::Count)] = {};
+            app.acts = CatActs(20);
+            settle();
             frame = 50.0; // minutes of rest, in coarse steps
-            for (int i = 0; i < 20 * 400; ++i) { step(0); seen[static_cast<int>(app.acts.current())] = true; }
-            check(seen[int(Act::Yawn)] && seen[int(Act::Butterfly)] && seen[int(Act::Belly)] && seen[int(Act::Dream)] && !seen[int(Act::Fish)],
-                  "Acts: a resting cat keeps itself busy, food only comes from the menu");
+            int early1 = watchRest(40, false, seen), late = watchRest(160, false, seen);
+            check(early1 >= 2 && late >= 2 && seen[int(Act::Dream)] > 0 && seen[int(Act::Fish)] == 0,
+                  "Acts: a resting cat keeps itself busy before and after it falls asleep (" + std::to_string(early1) + " + " + std::to_string(late) + ")");
+            frame = 16.0;
+            settle();
+            frame = 50.0;
+            int reading = watchRest(120, true, onText);
+            check(reading >= 3 && !onText[int(Act::Dance)] && !onText[int(Act::Butterfly)], "Acts: over text too, but only the quiet ones (" + std::to_string(reading) + ")");
+            frame = 16.0;
+            int brief = 0;
+            for (int k = 0; k < 8; ++k) {
+                for (int i = 0; i < 40; ++i) step(k % 2 ? 5 : -5);
+                frame = 50.0;
+                brief += watchRest(9, false, seen);
+                frame = 16.0;
+            }
+            check(brief >= 2, "Acts: short breaks are enough (" + std::to_string(brief) + " in 8)");
             settle();
             app.cfg.funAnimations = false;
             app.ctrl->setFunAnimations(false);
             bool quiet = true;
+            frame = 50.0;
             for (int i = 0; i < 20 * 60; ++i) { step(0); quiet &= !app.acts.playing(); }
             app.cfg.funAnimations = true;
             app.ctrl->setFunAnimations(true);
