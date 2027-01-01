@@ -60,27 +60,113 @@ struct CursorOutline {
         return d / double(cell.size()) + 0.15 * (ratio - 1.0);
     }
 
-    // For themes that are not installed here: a slim double arrow through the hotspot. 0..3 like the resize arrows, or -1.
-    int doubleArrowKind() const {
-        if (!valid || std::fabs(hotX - 0.5) > 0.16 || std::fabs(hotY - 0.5) > 0.16) return -1;
-        double asym = 0.0, mass = 0.0, xx = 0.0, yy = 0.0, xy = 0.0;
-        double sx = aspect, sy = 1.0;
+    // For themes that are not installed here (sandboxed apps bring their own): reads a resize cursor from its shape.
+    // 0..3 like the resize arrows, or -1. Text cursors must have been ruled out before.
+    int resizeKind() const {
+        if (!valid) return -1;
+        int k = doubleArrowKind();
+        if (k < 0) k = splitterKind();
+        if (k < 0) k = edgeKind();
+        if (k < 0) k = cornerKind();
+        return k;
+    }
+
+private:
+    double at(int x, int y) const { return cell[size_t(y * N + x)]; }
+    double rowFill(int y) const { double c = 0; for (int x = 0; x < N; ++x) c += at(x, y); return c / N; }
+    double colFill(int x) const { double c = 0; for (int y = 0; y < N; ++y) c += at(x, y); return c / N; }
+
+    // Share of the picture that changes under a symmetry.
+    template <typename Map>
+    double asymmetry(Map&& map) const {
+        double diff = 0.0, mass = 0.0;
         for (int y = 0; y < N; ++y) {
             for (int x = 0; x < N; ++x) {
-                double c = cell[size_t(y * N + x)];
-                asym += std::fabs(c - cell[size_t((N - 1 - y) * N + (N - 1 - x))]);
-                double px = ((x + 0.5) / N - 0.5) * sx, py = ((y + 0.5) / N - 0.5) * sy;
+                diff += std::fabs(at(x, y) - map(x, y));
+                mass += at(x, y);
+            }
+        }
+        return mass > 0.0 ? diff / mass : 1.0;
+    }
+
+    double turned() const { return asymmetry([&](int x, int y) { return at(N - 1 - x, N - 1 - y); }); }
+
+    // Two heads pointing apart, joined or not. The hotspot may sit on one of them, but always on the axis.
+    int doubleArrowKind() const {
+        double mass = 0.0, xx = 0.0, yy = 0.0, xy = 0.0;
+        for (int y = 0; y < N; ++y) {
+            for (int x = 0; x < N; ++x) {
+                double c = at(x, y), px = ((x + 0.5) / N - 0.5) * aspect, py = (y + 0.5) / N - 0.5;
                 mass += c; xx += c * px * px; yy += c * py * py; xy += c * px * py;
             }
         }
-        if (mass <= 0.0 || asym / mass > 0.22) return -1;
+        if (mass / (N * N) > 0.74 || turned() > 0.28) return -1;
         double mean = (xx + yy) / 2.0, diff = std::hypot((xx - yy) / 2.0, xy);
         if (mean - diff <= 0.0 || (mean + diff) / (mean - diff) < 2.4) return -1;
-        double deg = 0.5 * std::atan2(2.0 * xy, xx - yy) * 180.0 / 3.14159265358979; // -90..90, screen Y down
-        if (std::fabs(deg) < 15.0) return 2;
-        if (std::fabs(deg) > 75.0) return 3;
-        if (std::fabs(std::fabs(deg) - 45.0) < 15.0) return deg > 0.0 ? 0 : 1;
+        double ang = 0.5 * std::atan2(2.0 * xy, xx - yy), deg = ang * 180.0 / 3.14159265358979; // screen Y down
+        double hx = (hotX - 0.5) * aspect, hy = hotY - 0.5, size = std::max(aspect, 1.0);
+        double along = (hx * std::cos(ang) + hy * std::sin(ang)) / size, off = (hy * std::cos(ang) - hx * std::sin(ang)) / size;
+        bool diagonal = std::fabs(std::fabs(deg) - 45.0) < 15.0;
+        if (std::fabs(off) > 0.17 || std::fabs(along) > (diagonal ? 0.5 : 0.4)) return -1; // a pencil's hotspot is its tip
+        // Arrows end in tips, an hourglass is flat.
+        if (std::fabs(deg) < 15.0) return std::max(colFill(0), colFill(N - 1)) < 0.75 ? 2 : -1;
+        if (std::fabs(deg) > 75.0) return std::max(rowFill(0), rowFill(N - 1)) < 0.75 ? 3 : -1;
+        return diagonal ? (deg > 0.0 ? 0 : 1) : -1;
+    }
+
+    // A bar through the middle with arrows on both sides
+    int splitterKind() const {
+        if (turned() > 0.2 || std::fabs(hotX - 0.5) > 0.16 || std::fabs(hotY - 0.5) > 0.16) return -1;
+        double col = std::max(colFill(N / 2 - 1), colFill(N / 2)), row = std::max(rowFill(N / 2 - 1), rowFill(N / 2));
+        double corners = 0.0;
+        for (int y = 0; y < 5; ++y) for (int x = 0; x < 7; ++x) corners += at(x, y) + at(y, x);
+        if (corners > 8.0) return -1;
+        // The bar reaches both ends at full width; the arrows taper towards their tips.
+        double barV = std::min(at(N / 2, 0) + at(N / 2 - 1, 0), at(N / 2, N - 1) + at(N / 2 - 1, N - 1));
+        bool vertical = col > 0.9 && barV > 0.8 && colFill(N / 4) > rowFill(N / 4) * 1.25;
+        bool horizontal = row > 0.9 && rowFill(N / 4) > colFill(N / 4) * 1.25;
+        if (vertical == horizontal) return -1;
+        return vertical ? 2 : 3;
+    }
+
+    // One arrow against a bar
+    int edgeKind() const {
+        auto sided = [&](auto fill) { // fill(i): coverage of the line i steps away from the bar
+            double bar = std::max(fill(0), fill(1)), gap = 1.0;
+            for (int i = 2; i < 10; ++i) gap = std::min(gap, fill(i));
+            return bar > 0.88 && gap < 0.62 && fill(N - 1) < 0.75;
+        };
+        bool mirrorLR = asymmetry([&](int x, int y) { return at(N - 1 - x, y); }) < 0.2;
+        bool mirrorTB = asymmetry([&](int x, int y) { return at(x, N - 1 - y); }) < 0.2;
+        if (mirrorLR && !mirrorTB) {
+            if (sided([&](int i) { return rowFill(i); }) || sided([&](int i) { return rowFill(N - 1 - i); })) return 3;
+        }
+        if (mirrorTB && !mirrorLR) {
+            if (sided([&](int i) { return colFill(i); }) || sided([&](int i) { return colFill(N - 1 - i); })) return 2;
+        }
         return -1;
+    }
+
+    // An arrow pointing into a right angle
+    int cornerKind() const {
+        double mass = 0.0;
+        for (float c : cell) mass += c;
+        if (aspect < 0.8 || aspect > 1.25) return -1;
+        auto bar = [&](auto fill, bool end) { return std::max(fill(end ? N - 1 : 0), fill(end ? N - 2 : 1)); };
+        auto row = [&](int i) { return rowFill(i); };
+        auto col = [&](int i) { return colFill(i); };
+        bool top = bar(row, false) > 0.82, bottom = bar(row, true) > 0.82, left = bar(col, false) > 0.82, right = bar(col, true) > 0.82;
+        if (top == bottom || left == right) return -1;
+        bool main = top == left; // the angle sits top left or bottom right
+        if (mass / (N * N) > 0.74) {
+            // Small heavy drawings fill up and resemble a closed hand (hotspot in the middle) or an arrow with a
+            // badge (hotspot on the very tip): here the hotspot lies just inside the angle.
+            double ix = left ? hotX : 1.0 - hotX, iy = top ? hotY : 1.0 - hotY;
+            if (std::max(ix, iy) > 0.36 || std::min(ix, iy) < 0.0) return -1;
+        }
+        double a = main ? asymmetry([&](int x, int y) { return at(y, x); })
+                        : asymmetry([&](int x, int y) { return at(N - 1 - y, N - 1 - x); });
+        return a < 0.25 ? (main ? 0 : 1) : -1;
     }
 };
 

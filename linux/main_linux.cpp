@@ -1550,7 +1550,7 @@ int selfTest() {
               !shape({"...#...", "..###..", ".#####.", "#######", "..###..", "..###..", "..###..", "..###..", "..###..",
                       "#######", ".#####.", "..###..", "...#..."}),
               "Cursor shape: I-beam recognised, resize arrow is not");
-        auto arrow = [](bool diagonal) { // a theme nobody has: a plain double arrow drawn here
+        auto arrow = [](bool diagonal, int hotX = 15, int hotY = 15, bool split = false) { // a theme nobody has: a plain double arrow drawn here
             constexpr int N = 32;
             std::vector<uint8_t> a(N * N, 0);
             for (int y = 0; y < N; ++y) {
@@ -1558,12 +1558,14 @@ int selfTest() {
                     double px = x - 15.5, py = y - 15.5;
                     double u = diagonal ? (px + py) * 0.7071 : px, v = std::fabs(diagonal ? (px - py) * 0.7071 : py);
                     double au = std::fabs(u);
-                    if (au < 13.0 && v < (au > 6.0 ? (13.0 - au) * 0.75 : 1.6)) a[size_t(y * N + x)] = 255;
+                    if (au < 13.0 && !(split && au < 2.5) && v < (au > 6.0 ? (13.0 - au) * 0.75 : 1.6)) a[size_t(y * N + x)] = 255;
                 }
             }
-            return CursorOutline::of(N, N, 15, 15, [&](int x, int y) { return int(a[size_t(y * N + x)]); }).doubleArrowKind();
+            return CursorOutline::of(N, N, hotX, hotY, [&](int x, int y) { return int(a[size_t(y * N + x)]); }).resizeKind();
         };
         check(arrow(false) == 2 && arrow(true) == 0, "Cursor shape: resize arrows of an unknown theme");
+        check(arrow(false, 24, 15, true) == 2 && arrow(true, 11, 11, true) == 0,
+              "Cursor shape: window edge arrows with the hotspot on one head");
     }
     check(cat::compareSemVer("1.1.4", "v1.1.5") == -1 &&
           cat::extractTagFromReleaseUrl("https://github.com/a/b/releases/tag/v1.2.0") == "v1.2.0", "Update tag parsing");
@@ -1756,7 +1758,8 @@ int usage() {
                 "  catcursor --render-samples DIR export pose images\n"
                 "  catcursor --render-icon FILE [SIZE]\n"
                 "  catcursor --version\n\n"
-                "Environment: CATCURSOR_SCALE=1.5 overrides the detected display scale.\n", cat::kAppVersion);
+                "Environment: CATCURSOR_SCALE=1.5 overrides the detected display scale.\n"
+                "             CATCURSOR_DEBUG=1 prints every system cursor and what it was recognised as.\n", cat::kAppVersion);
     return 0;
 }
 

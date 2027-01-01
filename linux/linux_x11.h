@@ -330,8 +330,18 @@ public:
         CursorOutline o = CursorOutline::of(w, h, hotX, hotY, [&](int x, int y) { return int(alpha[y * w + x]); });
         matcher_.loadOnce(XcursorGetTheme(dpy));
         std::string name = matcher_.match(o);
-        if (!name.empty()) return classifyCursorName(name);
-        st.resizeKind = o.doubleArrowKind();
+        if (!name.empty()) st = classifyCursorName(name);
+        else st.resizeKind = o.resizeKind();
+        static const bool debug = std::getenv("CATCURSOR_DEBUG") != nullptr;
+        if (debug) {
+            std::printf("cursor %dx%d hotspot %d,%d -> %s, arrow %d, special %d\n", w, h, hotX, hotY,
+                        name.empty() ? "(no theme match)" : name.c_str(), st.resizeKind, st.special);
+            for (int y = 0; o.valid && y < CursorOutline::N; ++y) {
+                for (int x = 0; x < CursorOutline::N; ++x) std::putchar(" .:+#"[int(o.cell[size_t(y * CursorOutline::N + x)] * 4.0f)]);
+                std::putchar('\n');
+            }
+            std::fflush(stdout);
+        }
         return st;
     }
 
