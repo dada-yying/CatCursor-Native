@@ -293,6 +293,7 @@ struct App {
 
     // Little mouse pointer
     MousePlay mouse;
+    double catDrop = 0.0, catDropTarget = 0.0; // DIPs the cat is drawn lower so that it does not cover the mouse
 
     // Timing
     double lastTickMs = 0, nextFrameMs = 0, nextSlowMs = 0, nextRaiseMs = 0, lastOverlayMs = 0;
@@ -676,12 +677,18 @@ struct App {
     }
 
     void updateMouse(const cat::CatController::FrameOut& p, double dt, double now) {
+        bool chasing = mouseActive() && canReplaceCursor() && !dragging && !yarnActive && !filePush && !resizeTug;
+        double away = chasing ? MousePlay::awayFor(p.pose.root.yaw, p.state) : 0.0;
+        catDropTarget = std::min(MousePlay::dropFor(away, p.scale), std::max(0.0, viewH - 6.0 - p.y));
+        catDrop += (catDropTarget - catDrop) * (1.0 - std::exp(-dt / 0.11));
+        if (std::fabs(catDrop - catDropTarget) < 0.3) catDrop = catDropTarget;
         if (!mouseActive()) return;
         MousePlay::Input in;
         in.x = dipX(ptr.x); in.y = dipY(ptr.y);
         in.catX = p.x; in.catY = p.y;
         in.catScale = p.scale;
         in.catState = p.state;
+        in.away = away;
         in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
                   !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0;
         switch (mouse.update(in, dt)) {
@@ -719,7 +726,7 @@ struct App {
         cat::CatRig::drawPawprint(c, box * 0.5, box * 0.5, fp.angle, fp.scale);
         c.restore();
         s.px = mon.rect.left + (fp.x - box * 0.5) * scale;
-        s.py = mon.rect.top + (fp.y - box * 0.5) * scale;
+        s.py = mon.rect.top + (fp.y + catDrop - box * 0.5) * scale;
         s.bornMs = now;
         s.active = true;
         s.alpha = static_cast<uint8_t>(std::clamp(22.0 * catAlpha / 255.0, 4.0, 128.0));
@@ -839,10 +846,10 @@ struct App {
         if (std::fabs(catAlpha - catAlphaTarget) < 0.6) catAlpha = catAlphaTarget;
 
         SpriteBox box = spriteBoxForSize(cfg.sizeVal);
-        double left = std::round(p.x) - box.anchorX, top = std::round(p.y) - box.anchorY;
+        double left = std::round(p.x) - box.anchorX, top = std::round(p.y + catDrop) - box.anchorY;
         paint(catWin, box.dipSize, left, top, [&](cat::Canvas2D& c) {
             cat::CatRig::DrawOpts o;
-            o.x = p.x; o.y = p.y; o.scale = p.scale;
+            o.x = p.x; o.y = p.y + catDrop; o.scale = p.scale;
             o.coat = cfg.coat;
             o.hasView = true;
             o.view[0] = 0.0; o.view[1] = 0.0; o.view[2] = viewW; o.view[3] = viewH;
@@ -929,7 +936,7 @@ struct App {
 
     void scheduleNext(double now) {
         bool fading = std::fabs(catAlpha - catAlphaTarget) > 1.5;
-        int tier = (ctrl && !yarnActive && !wandSettling() && !(mouseActive() && mouse.lively()) && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
+        int tier = (ctrl && !yarnActive && !wandSettling() && !(mouseActive() && mouse.lively()) && catDrop == catDropTarget && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
         if (pawsActive()) tier = std::min(tier, 1);
         int cap = mon.hz >= 100 ? 120 : 60;
         double slow = cap == 120 ? 7.0 : 13.0, ok = cap == 120 ? 4.8 : 9.5;
@@ -956,6 +963,7 @@ struct App {
         clearPaws();
         resetWand();
         mouse.reset();
+        catDrop = catDropTarget = 0.0;
         hasPrevPt = textHover = false;
         textHoverSinceMs = textLeftSinceMs = 0.0;
         catAlpha = catAlphaTarget = maxAlpha();
@@ -1583,6 +1591,21 @@ int selfTest() {
             for (int i = 0; i < 12; ++i) step(8);
             rest(1);
             check(held && escaped && !app.mouse.holding(), "Mouse game: a held mouse escapes when the pointer moves");
+            app.ptr.y = app.mon.rect.top + 700;
+            rest(200);
+            app.endMouseGame();
+            app.mouse.reset();
+            swatted = false;
+            for (int i = 0; i < 45; ++i) { app.ptr.y -= 9; step(0); }
+            double lowest = app.catDrop; // it may crouch before the sprint, so watch it until it arrives
+            bool early = false;
+            for (int i = 0; i < 400 && !swatted; ++i) {
+                rest(1);
+                lowest = std::max(lowest, app.catDrop);
+                early |= swatted && app.catDrop > 20.0;
+            }
+            check(lowest > 50.0 && swatted && !early,
+                  "Mouse chase up the screen: cat stays below the mouse, swats only from the side");
             app.textHover = app.sysCursor.isText = true;
             app.mouse.reset();
             caught = swatted = false;

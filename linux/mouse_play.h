@@ -33,6 +33,7 @@ public:
         double catX = 0, catY = 0; // cat's ground position, DIPs
         double catScale = 1.0;
         std::string_view catState; // CatController's state name
+        double away = 0.0;         // 1 = the cat shows its back (mouse further up the screen), out of paw's reach
         bool play = true;          // false: the cat only follows (game switched off, or the user is reading / typing)
     };
 
@@ -56,12 +57,29 @@ public:
         pose_ = {};
     }
 
-    // A click: the cat's paw lands on the mouse a moment later.
-    void onClick() { if (!holding_) hitIn_ = kPawTravel; }
+    // A click: the cat's paw lands on the mouse a moment later, or just scares it when it is out of reach.
+    void onClick() {
+        if (holding_) return;
+        if (!near_ || away_ > 0.3) setMood(MouseMood::Alert);
+        else hitIn_ = kPawTravel;
+    }
+
+    // How much of its back the cat shows for a yaw (0 = facing the viewer). Spins and rolls do not count.
+    static double awayFor(double yaw, std::string_view state) {
+        if (state != "walk" && state != "run" && state != "idle" && state.substr(0, 3) != "paw" && state != "meow") return 0.0;
+        double u = std::clamp((-std::cos(yaw) - 0.1) / 0.65, 0.0, 1.0);
+        return u * u * (3.0 - 2.0 * u);
+    }
+
+    // Seen from behind, the cat's body rises over the spot in front of its paws and would cover the mouse. Drawing
+    // the cat this much lower keeps the mouse running ahead of its ears. Measured from the rendered silhouettes.
+    static double dropFor(double away, double catScale) { return away * (80.0 * catScale + 14.0); }
 
     Action update(const Input& in, double dt) {
         dt = std::clamp(dt, 0.001, 0.05);
         pose_.time += dt;
+        away_ = in.away;
+        near_ = std::hypot(in.x - in.catX, in.y - in.catY) < kNear * std::max(0.5, in.catScale);
         pose_.moodTime += dt;
         holdCooldown_ = std::max(0.0, holdCooldown_ - dt);
         swatCooldown_ = std::max(0.0, swatCooldown_ - dt);
@@ -147,10 +165,9 @@ private:
             setMood(fled ? MouseMood::Escaping : in.play ? MouseMood::Friends : MouseMood::Calm);
             return Action::LetGo;
         }
-        bool near = std::hypot(in.x - in.catX, in.y - in.catY) < kNear * std::max(0.5, in.catScale);
         bool ready = in.catState == "idle" || in.catState == "sit";
-        if (!in.play || !armed_ || !near || !ready || hitIn_ > 0.0) return Action::Nothing;
-        if (swats_ == 0 && (still_ < 0.35 || swatCooldown_ > 0.0)) return Action::Nothing;
+        if (!in.play || !armed_ || !near_ || !ready || hitIn_ > 0.0) return Action::Nothing;
+        if (swats_ == 0 && (still_ < 0.35 || swatCooldown_ > 0.0 || in.away > 0.1)) return Action::Nothing;
         if (swats_ > 0 && still_ < 0.2) { // ran off between two swats
             swats_ = 0;
             swatCooldown_ = 0.4;
@@ -195,6 +212,8 @@ private:
     double lastX_ = 0, lastY_ = 0, vx_ = 0, vy_ = 0;
     double stillX_ = 0, stillY_ = 0, still_ = 0, travelled_ = 0;
     double holdX_ = 0, holdY_ = 0;
+    double away_ = 0;
+    bool near_ = false; // within the cat's reach
     double hitIn_ = 0, swatCooldown_ = 0, holdCooldown_ = 0;
 };
 
