@@ -693,17 +693,18 @@ public:
         shown_ = &c;
     }
 
-    // The little mouse is alive, so it is painted on demand instead of being cached.
-    void updateMouse(const MousePose& pose, long frame, double px, double py, double scale) {
+    // The little mouse is alive, so it is painted on demand instead of being cached. nullptr = show nothing for now.
+    void updateMouse(const MousePose* pose, long frame, double px, double py, double scale) {
         if (std::fabs(scale - scale_) > 0.001) clearCache(scale);
         hotX_ = hotY_ = MouseSprite::CANVAS * 0.5;
+        if (!pose) frame = -1;
         int phys = static_cast<int>(std::lround(MouseSprite::CANVAS * scale));
         bool repaint = shown_ != &mouse_ || frame != mouseFrame_ || mouse_.width() != phys;
         if (repaint) {
             if (mouse_.width() != phys) mouse_.resize(phys, phys, nullptr);
             mouse_.resetState();
             mouse_.clear();
-            MouseSprite::draw(mouse_, hotX_ * scale, hotY_ * scale, scale, pose);
+            if (pose) MouseSprite::draw(mouse_, hotX_ * scale, hotY_ * scale, scale, *pose);
             mouseFrame_ = frame;
             shown_ = &mouse_;
             shownKey_ = -1;

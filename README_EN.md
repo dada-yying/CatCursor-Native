@@ -59,7 +59,7 @@ Choose **Little Mouse** under **Cursor Style** and the pointer becomes a mouse; 
 | Action | Effect |
 | --- | --- |
 | Move the pointer | The mouse runs with the cat behind it |
-| Stop | The cat swats it twice, then pins it down with both paws while it sees stars |
+| Stop | The cat swats it twice, then pins it down with both paws while it wriggles |
 | Move while it is pinned | The mouse escapes and the chase goes on |
 | Keep still while it is pinned | The cat lets go and they make friends |
 | Click | The cat flattens the mouse with one paw |

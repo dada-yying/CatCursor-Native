@@ -444,7 +444,7 @@ struct App {
             return;
         }
         bool wasVisible = cursor.sprite().visible();
-        if (mouseActive() && kind < 0) cursor.updateMouse(mouse.pose(), mouse.frameKey(), ptr.x, ptr.y, scale);
+        if (mouseActive() && kind < 0) cursor.updateMouse(mouse.holding() ? nullptr : &mouse.pose(), mouse.frameKey(), ptr.x, ptr.y, scale);
         else cursor.update(cfg.cursorStyle, wQx, wQy, kind, ptr.x, ptr.y, scale);
         if (!wasVisible) restack();
     }
@@ -853,6 +853,9 @@ struct App {
         SpriteBox box = spriteBoxForSize(cfg.sizeVal);
         double left = std::round(p.x) - box.anchorX, top = std::round(p.y + catDrop) - box.anchorY;
         paint(catWin, box.dipSize, left, top, [&](cat::Canvas2D& c) {
+            // A mouse held down belongs under the paws. GNOME keeps its own stacking order for windows like ours,
+            // so it is painted into the cat's picture instead (the pointer window stays, but empty).
+            if (mouseActive() && mouse.holding()) MouseSprite::draw(c, dipX(ptr.x), dipY(ptr.y), 1.0, mouse.pose());
             cat::CatRig::DrawOpts o;
             o.x = p.x; o.y = p.y + catDrop; o.scale = p.scale;
             o.coat = cfg.coat;
@@ -1445,6 +1448,7 @@ int renderSamples(const std::string& dir) {
         p.mood = mood;
         p.time = 1.1;
         p.moodTime = 0.6;
+        if (mood == MouseMood::Caught) { p.squash = 0.45; p.crawl = 11.0; }
         c.resetState();
         c.clear();
         MouseSprite::draw(c, S * 0.5, S * 0.5, 4.0, p);

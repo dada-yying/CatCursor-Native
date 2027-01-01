@@ -31,6 +31,7 @@ struct MousePose {
     double gait = 0.0;        // leg cycle
     double run = 0.0;         // 0 = standing, 1 = running
     double squash = 0.0;      // 0..1, flattened by a paw
+    double crawl = 0.0;       // DIPs the mouse pokes out from under the paws while it is held
     double time = 0.0;        // seconds, drives tail, breathing and effects
     double moodTime = 0.0;    // seconds since the mood started
     MouseMood mood = MouseMood::Calm;
@@ -65,7 +66,7 @@ public:
     void reset() {
         cancel();
         inited_ = false;
-        vx_ = vy_ = swing_ = swingV_ = 0.0;
+        vx_ = vy_ = swing_ = swingV_ = turn_ = 0.0;
         hitIn_ = swatCooldown_ = holdCooldown_ = 0.0;
         pose_ = {};
     }
@@ -109,7 +110,7 @@ public:
 
     // Needs a fresh frame soon (used for pacing and to skip identical repaints).
     bool lively() const {
-        return pose_.run > 0.02 || swing_ != 0.0 || pose_.squash > 0.0 || hitIn_ > 0.0 ||
+        return pose_.run > 0.02 || swing_ != 0.0 || turn_ != 0.0 || pose_.crawl > 0.0 || pose_.squash > 0.0 || hitIn_ > 0.0 ||
                (pose_.mood != MouseMood::Calm && pose_.mood != MouseMood::Asleep);
     }
 
@@ -148,8 +149,14 @@ private:
             swingV_ += (om * om * (to - swing_) - 2.0 * ze * om * swingV_) * dt / sub;
             swing_ += swingV_ * dt / sub;
         }
+        // Held down, it faces away from the cat and tries to crawl out from under the paws.
+        double f2 = 1.0 - std::exp(-dt / 0.07);
+        turn_ += ((holding_ ? holdTurn_ : 0.0) - turn_) * f2;
+        pose_.crawl += ((holding_ ? 2.0 + 16.0 * in.catScale : 0.0) - pose_.crawl) * f2;
+        if (!holding_ && std::fabs(turn_) < 0.01) turn_ = 0.0;
+        if (!holding_ && pose_.crawl < 0.1) pose_.crawl = 0.0;
         if (to == 0.0 && std::fabs(swing_) < 0.004 && std::fabs(swingV_) < 0.04) swing_ = swingV_ = 0.0;
-        pose_.heading = MousePose::REST_HEADING + swing_;
+        pose_.heading = MousePose::REST_HEADING + swing_ + turn_;
         if (std::hypot(in.x - stillX_, in.y - stillY_) > 6.0) {
             travelled_ += std::hypot(in.x - stillX_, in.y - stillY_);
             stillX_ = in.x; stillY_ = in.y;
@@ -194,6 +201,7 @@ private:
         if (holdCooldown_ > 0.0) return Action::Nothing;
         holding_ = true;
         holdX_ = in.x; holdY_ = in.y;
+        holdTurn_ = std::remainder(std::atan2(in.y - in.catY, in.x - in.catX) - MousePose::REST_HEADING, cat::TAU);
         setMood(MouseMood::Caught);
         return Action::Hold;
     }
@@ -220,14 +228,14 @@ private:
     double lastX_ = 0, lastY_ = 0, vx_ = 0, vy_ = 0;
     double stillX_ = 0, stillY_ = 0, still_ = 0, travelled_ = 0;
     double holdX_ = 0, holdY_ = 0;
-    double swing_ = 0, swingV_ = 0;
+    double swing_ = 0, swingV_ = 0, turn_ = 0, holdTurn_ = 0;
     double away_ = 0;
     bool near_ = false; // within the cat's reach
     double hitIn_ = 0, swatCooldown_ = 0, holdCooldown_ = 0;
 };
 
-// Flat-sticker mouse seen from above. The nose tip sits exactly on the hotspot (ox, oy) in every pose, so pointing
-// stays precise; the body trails behind it.
+// Flat-sticker mouse seen from above. The nose tip sits exactly on the hotspot (ox, oy) whenever the pointer moves,
+// so pointing stays precise; the body trails behind it.
 class MouseSprite {
 public:
     static constexpr double CANVAS = 104.0; // DIPs, hotspot in the middle
@@ -237,13 +245,14 @@ public:
         c.translate(ox, oy);
         c.scale(s, s);
         c.save();
-        bool caught = p.mood == MouseMood::Caught;
-        double shiver = (p.mood == MouseMood::Alert || p.mood == MouseMood::Escaping) ? 0.05 * std::sin(p.time * 60.0) : 0.0;
+        double shiver = (p.mood == MouseMood::Alert || p.mood == MouseMood::Escaping) ? 0.05 * std::sin(p.time * 60.0)
+                        : p.mood == MouseMood::Caught ? 0.10 * std::sin(p.time * 15.0) : 0.0;
         c.rotate(p.heading + shiver);
+        c.translate(p.crawl, 0.0);
         c.scale(1.0 - 0.10 * p.squash, 1.0 + 0.32 * p.squash);
         body(c, p, 1.5); // white sticker rim
         body(c, p, 0.0);
-        caught ? belly(c, p) : face(c, p);
+        face(c, p);
         c.restore();
         effects(c, p);
         c.restore();
@@ -281,8 +290,12 @@ private:
             double side = i % 2 ? 1.0 : -1.0, bx = i < 2 ? -8.5 : -16.5;
             double phase = p.gait * cat::TAU + ((i == 0 || i == 3) ? 0.0 : cat::PI);
             double reach = p.run * 2.6 * std::sin(phase);
-            if (p.mood == MouseMood::Caught) reach = 1.4 * std::sin(p.time * 17.0 + i * 1.7);
-            blob(c, bx + reach, side * 6.0, 2.1 + rim, 1.5 + rim);
+            double spread = 6.0;
+            if (p.mood == MouseMood::Caught) { // paddling with its legs spread
+                reach = 1.8 * std::sin(p.time * 19.0 + i * 1.7);
+                spread = 7.4;
+            }
+            blob(c, bx + reach, side * spread, 2.1 + rim, 1.5 + rim);
         }
 
         double breath = asleep ? 0.35 * std::sin(p.time * 2.2) : 0.0;
@@ -315,24 +328,31 @@ private:
         c.setStrokeStyle(RGBA::fromHex(0x6C7380));
         c.setLineWidth(0.5);
         for (double side : {-1.0, 1.0}) {
-            for (double a : {0.5, 0.95}) {
+            for (double back : {0.9, 2.5}) { // in front of the eyes
                 c.beginPath();
-                c.moveTo(-1.8, side * 1.3);
-                c.lineTo(-1.8 - 4.0 * std::cos(a * 1.6) * 0.6, side * (1.3 + 4.2 * std::sin(a * 1.3)));
+                c.moveTo(-1.5, side * 1.4);
+                c.lineTo(-back, side * 5.9);
                 c.stroke();
             }
         }
-        bool closed = p.mood == MouseMood::Asleep || p.mood == MouseMood::Friends;
         bool blink = p.mood == MouseMood::Calm && std::fmod(p.time, 3.7) < 0.12;
+        bool squeezed = p.mood == MouseMood::Hit || p.mood == MouseMood::Caught;
         for (double side : {-1.0, 1.0}) {
-            if (p.mood == MouseMood::Hit) {
-                cross(c, -4.6, side * 2.5, 1.1, ink);
-            } else if (closed || blink) {
-                c.setStrokeStyle(ink);
-                c.setLineWidth(0.8);
-                c.beginPath();
-                c.moveTo(-5.7, side * 2.2);
-                c.quadraticCurveTo(-4.6, side * 3.3, -3.5, side * 2.1);
+            c.setStrokeStyle(ink);
+            c.setLineWidth(0.95);
+            c.beginPath();
+            if (squeezed) { // > <
+                c.moveTo(-5.9, side * 3.9);
+                c.lineTo(-4.7, side * 1.7);
+                c.lineTo(-3.5, side * 3.5);
+                c.stroke();
+            } else if (p.mood == MouseMood::Asleep || blink) { // lids down; the nose is up on the screen, so this reads as "u u"
+                c.moveTo(-4.1, side * 1.3);
+                c.quadraticCurveTo(-7.1, side * 2.5, -4.3, side * 4.0);
+                c.stroke();
+            } else if (p.mood == MouseMood::Friends) { // smiling: "^ ^"
+                c.moveTo(-5.7, side * 1.2);
+                c.quadraticCurveTo(-2.3, side * 2.4, -5.7, side * 4.0);
                 c.stroke();
             } else {
                 double r = p.mood == MouseMood::Alert || p.mood == MouseMood::Escaping ? 1.5 : 1.15;
@@ -341,29 +361,6 @@ private:
                 c.setFillStyle(RGBA::fromHex(0xFFFFFF));
                 blob(c, -4.2, side * 2.5 - 0.4, 0.42, 0.42);
             }
-        }
-    }
-
-    // On its back under the cat's paws
-    static void belly(cat::Canvas2D& c, const MousePose& p) {
-        c.setFillStyle(RGBA::fromHex(0xE4E7EC));
-        blob(c, -13.5, 0.0, 6.0, 4.2);
-        c.setFillStyle(RGBA::fromHex(0xF2A0B2));
-        for (int i = 0; i < 4; ++i) {
-            double kick = 0.9 * std::sin(p.time * 17.0 + i * 1.7);
-            blob(c, (i < 2 ? -10.5 : -16.5) + kick, (i % 2 ? 2.6 : -2.6), 1.7, 1.2);
-        }
-        for (double side : {-1.0, 1.0}) cross(c, -4.6, side * 2.4, 1.1, RGBA::fromHex(0x23262D));
-    }
-
-    static void cross(cat::Canvas2D& c, double x, double y, double r, RGBA col) {
-        c.setStrokeStyle(col);
-        c.setLineWidth(0.8);
-        for (double d : {-1.0, 1.0}) {
-            c.beginPath();
-            c.moveTo(x - r, y - r * d);
-            c.lineTo(x + r, y + r * d);
-            c.stroke();
         }
     }
 
@@ -387,10 +384,10 @@ private:
         switch (p.mood) {
             case MouseMood::Alert: exclaim(c, bx, by - 19.0, 1.0, 0xE5533D); break;
             case MouseMood::Hit: burst(c, bx, by, p.moodTime, fade(p.moodTime, 0.8)); break;
-            case MouseMood::Caught: stars(c, bx, by, p.moodTime); break;
+            case MouseMood::Caught: struggle(c, p); break;
             case MouseMood::Escaping: sweat(c, p, fade(p.moodTime, 1.5)); break;
             case MouseMood::Friends: hearts(c, bx, by, p.moodTime); break;
-            case MouseMood::Asleep: zzz(c, bx, by, p.moodTime); break;
+            case MouseMood::Asleep: zzz(c, p.moodTime); break;
             case MouseMood::Calm: break;
         }
     }
@@ -415,43 +412,43 @@ private:
         });
     }
 
-    static void shape(cat::Canvas2D& c, double x, double y, double size, uint32_t col, double alpha, bool heart) {
+    static void heart(cat::Canvas2D& c, double x, double y, double size, uint32_t col, double alpha) {
         c.save();
         c.setGlobalAlpha(alpha);
         for (int pass = 0; pass < 2; ++pass) {
             double r = pass ? size : size + 1.5;
             c.setFillStyle(RGBA::fromHex(pass ? col : 0xFFFFFF));
             c.beginPath();
-            if (heart) {
-                c.moveTo(x, y + r);
-                c.bezierCurveTo(x - r * 1.7, y - r * 0.2, x - r * 0.9, y - r * 1.4, x, y - r * 0.4);
-                c.bezierCurveTo(x + r * 0.9, y - r * 1.4, x + r * 1.7, y - r * 0.2, x, y + r);
-            } else {
-                for (int i = 0; i < 10; ++i) {
-                    double a = -cat::PI / 2 + i * cat::PI / 5, q = i % 2 ? r * 0.48 : r;
-                    if (i) c.lineTo(x + q * std::cos(a), y + q * std::sin(a));
-                    else c.moveTo(x + q * std::cos(a), y + q * std::sin(a));
-                }
-            }
+            c.moveTo(x, y + r);
+            c.bezierCurveTo(x - r * 1.7, y - r * 0.2, x - r * 0.9, y - r * 1.4, x, y - r * 0.4);
+            c.bezierCurveTo(x + r * 0.9, y - r * 1.4, x + r * 1.7, y - r * 0.2, x, y + r);
             c.closePath();
             c.fill();
         }
         c.restore();
     }
 
-    static void stars(cat::Canvas2D& c, double x, double y, double t) {
-        for (int i = 0; i < 3; ++i) {
-            double a = t * 4.2 + i * cat::TAU / 3.0;
-            shape(c, x + 15.0 * std::cos(a), y - 15.0 + 4.5 * std::sin(a), 3.0, 0xF7C325, 1.0, false);
-        }
+    // Little drops flying off its head
+    static void struggle(cat::Canvas2D& c, const MousePose& p) {
+        double hx = (p.crawl - 4.0) * std::cos(p.heading), hy = (p.crawl - 4.0) * std::sin(p.heading);
+        mark(c, 1.7, RGBA::fromHex(0x4DB2EC), fade(p.moodTime, 1e9), [&] {
+            for (int i = 0; i < 4; ++i) {
+                double u = std::fmod(p.moodTime * 2.2 + i * 0.37, 1.0), a = p.heading + (i - 1.5) * 0.8;
+                double r = 11.0 + 7.0 * u;
+                c.beginPath();
+                c.moveTo(hx + r * std::cos(a), hy + r * std::sin(a));
+                c.lineTo(hx + (r + 2.6) * std::cos(a), hy + (r + 2.6) * std::sin(a));
+                c.stroke();
+            }
+        });
     }
 
     static void hearts(cat::Canvas2D& c, double x, double y, double t) {
         for (int i = 0; i < 3; ++i) {
             double u = (t - i * 0.45) / 1.4;
             if (u <= 0.0 || u >= 1.0) continue;
-            shape(c, x + (i - 1) * 8.0 + 2.0 * std::sin(u * 7.0), y - 11.0 - 18.0 * u, 3.4, 0xF0587A,
-                  std::min(1.0, 3.0 * (1.0 - u)), true);
+            heart(c, x + (i - 1) * 8.0 + 2.0 * std::sin(u * 7.0), y - 11.0 - 18.0 * u, 3.4, 0xF0587A,
+                  std::min(1.0, 3.0 * (1.0 - u)));
         }
     }
 
@@ -469,11 +466,12 @@ private:
         });
     }
 
-    static void zzz(cat::Canvas2D& c, double x, double y, double t) {
+    // Small, and off the nose to the left: the cat naps on the other side with z's of its own.
+    static void zzz(cat::Canvas2D& c, double t) {
         for (int i = 0; i < 2; ++i) {
-            double u = std::fmod(t / 2.6 + i * 0.5, 1.0), s = 2.0 + 1.6 * u;
-            double zx = x + 7.0 + 9.0 * u, zy = y - 9.0 - 15.0 * u;
-            mark(c, 1.3, RGBA::fromHex(0x6F86C9), std::min(1.0, 3.5 * std::min(u, 1.0 - u)), [&] {
+            double u = std::fmod(t / 2.6 + i * 0.5, 1.0), s = 1.5 + 1.1 * u;
+            double zx = -5.0 - 8.0 * u, zy = -5.0 - 14.0 * u;
+            mark(c, 1.1, RGBA::fromHex(0x6F86C9), std::min(1.0, 3.5 * std::min(u, 1.0 - u)), [&] {
                 c.beginPath();
                 c.moveTo(zx - s, zy - s); c.lineTo(zx + s, zy - s);
                 c.lineTo(zx - s, zy + s); c.lineTo(zx + s, zy + s);
