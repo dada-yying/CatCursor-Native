@@ -77,7 +77,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
 - **Cat Coat**: Black / Orange / Calico (default) / Jianzhou
 - **Cat Size** and **Opacity** (20%–100%)
 - **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
-  - Except with the native cursor, the pointer changes with its purpose: double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
+  - Except with the native cursor, the pointer changes with its purpose: a text bar over text and input fields, double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
 - **Play with the Cat**: dried fish / butterfly / belly up / wave / dance / make biscuits
 - **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; the yarn ball can hide on file drags, always show, or be off
 - **Settings**:

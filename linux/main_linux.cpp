@@ -444,10 +444,19 @@ struct App {
         if (!want || ptr.overShellUi) cursor.hide();
     }
 
+    // What the pointer is for right now, in CursorOverlay's numbers; -1 = show the chosen style.
+    int pointerKind() const {
+        if (resizeTug) return std::max(0, resizeKind);
+        if (sysCursor.resizeKind >= 0) return sysCursor.resizeKind;
+        if (sysCursor.special >= 0) return sysCursor.special;
+        // A selection that began on text keeps the bar when it is dragged past the edge of the text.
+        return sysCursor.isText || (textSelecting && originIsText) ? CursorOverlay::kTextPointer : -1;
+    }
+
     void updateCursorOverlay() {
         syncCursorVisibility();
         if (!wantCursorReplaced() || ptr.overShellUi) return;
-        int kind = resizeTug ? std::max(0, resizeKind) : sysCursor.resizeKind >= 0 ? sysCursor.resizeKind : sysCursor.special;
+        int kind = pointerKind();
         if (dragging && kind < 0) {
             cursor.hide();
             return;
@@ -1676,11 +1685,16 @@ int selfTest() {
             step(20);
             for (int i = 0; i < 30; ++i) step(1);
             check(app.textSelecting && !app.yarnActive && app.catAlpha < 64.0, "Text selection fades the cat, no yarn ball");
+            bool bar = app.pointerKind() == CursorOverlay::kTextPointer;
+            app.sysCursor.isText = false;
+            bar &= app.pointerKind() == CursorOverlay::kTextPointer; // dragged past the edge of the text
             app.onButton(1, false, t);
             app.sysCursor = {};
             app.onButton(1, true, t);
             step(20);
             bool ball = app.yarnActive;
+            bar &= app.pointerKind() == -1;
+            check(bar, "Text: the pointer is a bar over text and while selecting, and only then");
             app.onPrimarySelection(t);
             check(ball && app.textSelecting && !app.yarnActive, "Selection made by an app removes a launched yarn ball");
             app.onButton(1, false, t);
