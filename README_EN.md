@@ -1,15 +1,16 @@
-# CatCursor Native (Ultra-Lightweight Windows & macOS Desktop Pet & Animated Cat Cursor)
+# CatCursor Native (Ultra-Lightweight Windows, macOS & Ubuntu Desktop Pet & Animated Cat Cursor)
 
 [简体中文](README.md) | **English**
 
-> Ultra-lightweight (~3–4 MB RAM on Windows / ~10 MB on macOS Retina, 0 MiB VRAM) native C++20 desktop pet & animated cat cursor for Windows and macOS — zero .NET, zero WebView2, zero Electron.
+> Ultra-lightweight (~3–4 MB RAM on Windows / ~10 MB on macOS Retina, 0 MiB VRAM) native C++20 desktop pet & animated cat cursor for Windows, macOS and Ubuntu — zero .NET, zero WebView2, zero Electron.
+
+> 🐧 This repository is a fork of [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native) that adds an **Ubuntu / Linux version** to the original Windows / macOS app. Maintained by [dada-yying](https://github.com/dada-yying).
 
 Inspired by [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) (MIT License), **CatCursor Native** is a complete ground-up rewrite in **pure C++20 + Win32 / Cocoa APIs** with a custom analytic anti-aliased 2D vector rasterizer — completely removing .NET 8, WPF, WebView2 (Chromium), and Electron.
 
-📦 **Portable Downloads**: Grab the latest ZIP archive for your platform from the **Releases** page on the right, unzip, and double-click to run — no installer, no runtime dependencies:
+📦 **Downloads**: Get the file for your platform from [**Releases**](https://github.com/dada-yying/CatCursor-Native/releases/latest). On Windows / macOS, unzip and double-click to run; on Ubuntu, install the `.deb`:
 - **Windows (x64)**: `CatCursor-Windows-x64.zip` (includes `CatCursor.exe` and `恢复系统指针.bat`)
 - **macOS Universal (Intel & Apple Silicon)**: `CatCursor-macOS-Universal.zip` (single `CatCursor.app` bundle for macOS 12+, running natively on both Intel and M1/M2/M3/M4 Macs with zero Rosetta translation)
-
 - **Ubuntu / Linux (x64)**: `catcursor_*_amd64.deb` (recommended, Ubuntu 22.04+) or the portable `CatCursor-Linux-amd64.tar.gz` — see [Ubuntu / Linux](#ubuntu--linux)
 
 > 🍎 **First Launch on macOS**: Because the app is ad-hoc signed rather than notarized with a paid Apple Developer ID, run this once in Terminal if macOS Gatekeeper blocks the downloaded app:
@@ -38,7 +39,8 @@ Windows and macOS share the exact same **pure C++20 software rendering pipeline 
 
 1. **Windows**: Unzip `CatCursor-Windows-x64.zip` and double-click `CatCursor.exe`. A minimalist cat icon appears in the system tray (double-click to pause/resume, right-click for the menu).
 2. **macOS**: Unzip `CatCursor-macOS-Universal.zip` and double-click `CatCursor.app` (or move it to `/Applications`). A template cat icon appears in the top menu bar — works out of the box with **zero extra macOS permissions required**.
-3. **Tray / Menu Bar Settings** (compact 9-row main menu with clean 2-level cascades: native Windows 11 DWM Acrylic flyout with Win10/7 frosted fallback; native macOS `NSStatusBar` `NSMenu`; releases buffers on close for **0 MiB VRAM**):
+3. **Ubuntu**: Install the `.deb`, then open **CatCursor** from the app grid. See [Ubuntu / Linux](#ubuntu--linux).
+4. **Tray / Menu Bar Settings** (compact 9-row main menu with clean 2-level cascades: native Windows 11 DWM Acrylic flyout with Win10/7 frosted fallback; native macOS `NSStatusBar` `NSMenu`; releases buffers on close for **0 MiB VRAM**):
    - **Cat Coat (submenu)**: **Black / Orange / Calico / Jianzhou** (default: Calico).
    - **Cat Size (submenu)**: **Small / Medium / Large**.
    - **Opacity (submenu)**: Continuous **20%–100% live-preview slider** + `Reset to 100%` action, acting as a global ceiling for both the cat and yarn ball (automatically persisted).
@@ -56,10 +58,10 @@ Windows and macOS share the exact same **pure C++20 software rendering pipeline 
      - **Hide from Screen Capture** (default off): Uses Windows `WDA_EXCLUDEFROMCAPTURE` / macOS `NSWindowSharingNone` so the cat, yarn ball, and menu stay visible to your eyes but invisible in screenshots, OBS recordings, and screen sharing.
      - **Launch at Startup / Login** (default off): Registers a per-user entry (`HKCU\...\CurrentVersion\Run\CatCursor` on Windows; `~/Library/LaunchAgents/com.catcursor.native.plist` on macOS) and cleans it up when toggled off.
      - **Language / 语言**: `Auto (System)` (Simplified Chinese on Chinese OS, English on all others) / `简体中文` / `English`.
-     - **Check for Updates**: Displays the current version and checks GitHub Releases on demand with zero background network activity or idle memory overhead.
+     - **Check for Updates**: Displays the current version and checks [this repository's Releases](https://github.com/dada-yying/CatCursor-Native/releases) on demand with zero background network activity or idle memory overhead.
      - **GitHub Repository**: Opens the project's GitHub repository in your browser.
    - **Bottom Actions**: **Pause Cat / Resume Cat** (shows active shortcut on the right when enabled), **Pause Shortcut** submenu (off by default — toggle, native frosted/Acrylic custom key recorder, and reset to default; zero keyboard hooks, zero macOS permissions, Windows IME-friendly), and **Exit / Quit**.
-4. **Portable Persistence**: Settings are saved atomically (`.tmp` + flush + replace) to `preferences.txt` beside the app, with an automatic OS-native fallback (`HKCU\Software\CatCursor` on Windows / `NSUserDefaults` on macOS) so preferences persist even from read-only folders.
+5. **Portable Persistence**: Settings are saved atomically (`.tmp` + flush + replace) to `preferences.txt` beside the app, with an automatic OS-native fallback (`HKCU\Software\CatCursor` on Windows / `NSUserDefaults` on macOS) so preferences persist even from read-only folders.
 
 ---
 
@@ -92,11 +94,17 @@ Windows and macOS share the exact same **pure C++20 software rendering pipeline 
 
 ## Ubuntu / Linux
 
+Download `catcursor_*_amd64.deb` from [Releases](https://github.com/dada-yying/CatCursor-Native/releases/latest) (Ubuntu 22.04 or newer, x64), then run this in the download folder:
+
 ```bash
 sudo apt install ./catcursor_*_amd64.deb
 ```
 
 Open **CatCursor** from the app grid or run `catcursor`. A cat icon appears in the top bar; click it for the menu.
+
+Without root access, unpack `CatCursor-Linux-amd64.tar.gz` and run `./install.sh` from it (`./install.sh --uninstall` removes it).
+
+**Updating**: quit CatCursor from the tray menu, then install the new `.deb` with the same command. On Wayland, log out and back in once afterwards so GNOME loads the new extension.
 
 | Session | Support |
 | --- | --- |
@@ -108,7 +116,7 @@ Open **CatCursor** from the app grid or run `catcursor`. A cat icon appears in t
 Differences from Windows / macOS:
 
 - Opacity and follow speed are preset steps (the Linux tray protocol has no slider).
-- No "Hide from Screen Capture" (no such X11 / Wayland interface) and no IME candidate-bar yielding.
+- No "Hide from Screen Capture" (no such X11 / Wayland interface), no IME candidate-bar yielding and no fading over spreadsheet cell cursors.
 - Not available on Wayland: scroll-wheel rolls, auto-fade while typing (fading over text and while selecting text does work), the paste animation, the window-resize tug-of-war and the busy spinner (the compositor does not expose that information).
 
 Handy commands: `catcursor --toggle` (pause/resume, bindable to a shortcut), `catcursor --quit`, `CATCURSOR_SCALE=1.5 catcursor` (force a scale).
@@ -175,4 +183,5 @@ sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev l
 ## License & Credits
 - Materials & concept by @bitan_builds
 - Architecture and interaction design inspired by [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) (MIT License; see `LICENSE-upstream.txt`).
+- The native Windows / macOS app is developed in [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native); this fork adds the Ubuntu / Linux version.
 - Licensed under the [MIT License](LICENSE).

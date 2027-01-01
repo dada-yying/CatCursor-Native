@@ -9,8 +9,8 @@ namespace cat {
 #endif
 
 inline constexpr const char* kAppVersion = CATCURSOR_VERSION_STR;
-inline constexpr const char* kRepoUrl = "https://github.com/Nemo-TuTu/CatCursor-Native";
-inline constexpr const char* kReleasesLatestUrl = "https://github.com/Nemo-TuTu/CatCursor-Native/releases/latest";
+inline constexpr const char* kRepoUrl = "https://github.com/dada-yying/CatCursor-Native";
+inline constexpr const char* kReleasesLatestUrl = "https://github.com/dada-yying/CatCursor-Native/releases/latest";
 
 // Parses "v1.1.5" or "1.2.0" into {major, minor, patch}. Returns false on invalid input.
 inline bool parseSemVer(const std::string& raw, int out[3]) {

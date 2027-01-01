@@ -1,15 +1,16 @@
-# 猫猫光标 · CatCursor Native（极低占用 Windows / macOS 原生桌面宠物 & 光标版）
+# 猫猫光标 · CatCursor Native（极低占用 Windows / macOS / Ubuntu 原生桌面宠物 & 光标版）
 
 **简体中文** | [English](README_EN.md)
 
-> Ultra-lightweight (~3–4 MB RAM on Windows / ~10 MB on macOS Retina, 0 MiB VRAM) native C++20 desktop pet & animated cat cursor for Windows and macOS — zero .NET, zero WebView2, zero Electron.
+> Ultra-lightweight (~3–4 MB RAM on Windows / ~10 MB on macOS Retina, 0 MiB VRAM) native C++20 desktop pet & animated cat cursor for Windows, macOS and Ubuntu — zero .NET, zero WebView2, zero Electron.
 
-一款极低占用的 **Windows / macOS 双端原生桌宠 / 猫猫光标（桌面宠物）**软件。参考开源项目 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License），使用 **纯原生 C++20 + Win32 / Cocoa API + 自研解析抗锯齿 2D 矢量光栅化引擎** 完全重写，**彻底移除了 .NET 8、WPF、WebView2 (Chromium) 与 Electron**。
+> 🐧 本仓库是 [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native) 的分支，在原版 Windows / macOS 的基础上新增了 **Ubuntu / Linux 版**，由 [dada-yying](https://github.com/dada-yying) 维护。
 
-📦 **下载便携压缩包**：前往仓库右侧 **Releases** 页面下载对应平台的压缩包，解压后双击即可运行（免安装、零外部依赖）：
+一款极低占用的 **Windows / macOS / Ubuntu 原生桌宠 / 猫猫光标（桌面宠物）**软件。参考开源项目 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License），使用 **纯原生 C++20 + Win32 / Cocoa API + 自研解析抗锯齿 2D 矢量光栅化引擎** 完全重写，**彻底移除了 .NET 8、WPF、WebView2 (Chromium) 与 Electron**。
+
+📦 **下载**：前往 [**Releases**](https://github.com/dada-yying/CatCursor-Native/releases/latest) 页面下载对应平台的文件。Windows / macOS 解压后双击即可运行，Ubuntu 安装 `.deb` 即可：
 - **Windows (x64)**：`CatCursor-Windows-x64.zip`（含 `CatCursor.exe` 与 `恢复系统指针.bat`）
 - **macOS 通用版（Intel + Apple Silicon）**：`CatCursor-macOS-Universal.zip`（单应用包 `CatCursor.app`，支持 macOS 12+，Intel 与 M1/M2/M3/M4 芯片均零转译原生运行）
-
 - **Ubuntu / Linux (x64)**：`catcursor_*_amd64.deb`（推荐，Ubuntu 22.04+）或便携包 `CatCursor-Linux-amd64.tar.gz`，详见 [Ubuntu / Linux 使用说明](#ubuntu--linux-使用说明)
 
 > 🍎 **macOS 首次打开提示**：由于应用未购买 Apple 开发者公证，首次从网络下载解压打开如遇到系统安全提示，在终端执行一次即可放行：
@@ -38,7 +39,8 @@ Windows 与 macOS 共享同一套纯 **C++20 核心渲染引擎与 22 动作状�
 
 1. **Windows**：解压 `CatCursor-Windows-x64.zip`，直接双击运行 `CatCursor.exe`；任务栏右下角系统托盘会出现小猫图标（双击暂停/恢复，右键打开菜单）。
 2. **macOS**：解压 `CatCursor-macOS-Universal.zip`，双击运行 `CatCursor.app`（可拖入「应用程序」文件夹）；顶部菜单栏会出现极简模板猫头图标（点击打开菜单，无需授任何系统权限即可完整使用全部交互）。
-3. **托盘 / 菜单栏设置**（极简 9 行主菜单 + 2 层原生级联：Windows 11 采用实时亚克力毛玻璃，Win10/Win7 自动回退半透明；macOS 采用原生 `NSStatusBar` 级联菜单；关闭即释放缓存，零常驻显存）：
+3. **Ubuntu**：安装 `.deb` 后从应用列表打开「猫猫光标」，详见 [Ubuntu / Linux 使用说明](#ubuntu--linux-使用说明)。
+4. **托盘 / 菜单栏设置**（极简 9 行主菜单 + 2 层原生级联：Windows 11 采用实时亚克力毛玻璃，Win10/Win7 自动回退半透明；macOS 采用原生 `NSStatusBar` 级联菜单；关闭即释放缓存，零常驻显存）：
    - **猫咪花色（级联子菜单）**：切换 **黑猫 / 橘猫 / 三花猫 / 简州猫**（默认三花猫，全员统一极简贴纸画风）
    - **猫咪尺寸（级联子菜单）**：切换 **小 / 中 / 大**
    - **全局透明度（级联子菜单）**：内置原生风格 **20%–100% 连续自定义滑块**（拖动实时预览、松手自动持久化）与 `恢复默认 (100%)` 快捷项，并作为各类自动淡化效果的上限（猫猫与毛线球同步生效）
@@ -56,10 +58,10 @@ Windows 与 macOS 共享同一套纯 **C++20 核心渲染引擎与 22 动作状�
      - **截图/录屏时隐藏**（默认关闭）：Windows 使用 `WDA_EXCLUDEFROMCAPTURE`、macOS 使用原生 `NSWindowSharingNone`，肉眼照常可见，但在系统截图、微信/QQ 截图、OBS 录屏及会议共享屏幕中自动完全隐身
      - **开机自启动**（默认关闭）：Windows 写入当前用户注册表 `HKCU\...\CurrentVersion\Run\CatCursor`；macOS 写入用户级 `~/Library/LaunchAgents/com.catcursor.native.plist`；关闭即自动清理
      - **语言 / Language**：`跟随系统`（默认，中文系统显示简体中文，其余系统自动切换英文）/ `简体中文` / `English`
-     - **检查更新**：显示当前版本号，点击后临时检查 GitHub 最新版本并按需打开下载页（纯手动按需联网，平时零后台请求与内存占用）
+     - **检查更新**：显示当前版本号，点击后临时检查[本仓库 Releases](https://github.com/dada-yying/CatCursor-Native/releases) 的最新版本并按需打开下载页（纯手动按需联网，平时零后台请求与内存占用）
      - **项目主页 (GitHub)**：一键在浏览器中打开本仓库主页
    - **底部操作**：**暂停猫猫 / 恢复猫猫**（启用快捷键后右侧显示当前组合键）、**暂停快捷键**（默认关闭，含开关、原生毛玻璃悬浮卡自定义快捷键与恢复默认，零键盘钩子、macOS 免权限、Windows 兼容中文输入法）、**退出**
-4. **便携配置持久化**：配置通过原子写入优先保存在程序同级目录的 `preferences.txt` 中（先写临时文件刷盘再替换，防止异常损坏），并自动以系统原生用户偏好兜底（Windows 注册表 `HKCU\Software\CatCursor` / macOS `NSUserDefaults`），即使放在只读目录也不会丢失设置。
+5. **便携配置持久化**：配置通过原子写入优先保存在程序同级目录的 `preferences.txt` 中（先写临时文件刷盘再替换，防止异常损坏），并自动以系统原生用户偏好兜底（Windows 注册表 `HKCU\Software\CatCursor` / macOS `NSUserDefaults`），即使放在只读目录也不会丢失设置。
 
 ---
 
@@ -92,11 +94,17 @@ Windows 与 macOS 共享同一套纯 **C++20 核心渲染引擎与 22 动作状�
 
 ## Ubuntu / Linux 使用说明
 
+从 [Releases](https://github.com/dada-yying/CatCursor-Native/releases/latest) 下载 `catcursor_*_amd64.deb`（Ubuntu 22.04 及以上，x64），在下载目录运行：
+
 ```bash
 sudo apt install ./catcursor_*_amd64.deb
 ```
 
 安装后在应用列表里打开「猫猫光标」，或在终端运行 `catcursor`。顶栏右侧会出现猫头图标，单击打开菜单。
+
+没有 root 权限时，可以解压 `CatCursor-Linux-amd64.tar.gz` 并运行其中的 `./install.sh`（卸载：`./install.sh --uninstall`）。
+
+**更新**：先从托盘菜单退出猫猫光标，再用同样的命令安装新的 `.deb`。Wayland 会话下更新后请注销并重新登录一次，让 GNOME 加载新版扩展。
 
 | 会话类型 | 支持情况 |
 | --- | --- |
@@ -108,7 +116,7 @@ sudo apt install ./catcursor_*_amd64.deb
 与 Windows / macOS 版的差异：
 
 - 透明度和跟随速度是菜单里的分档选项（Linux 托盘协议没有滑块控件）。
-- 没有「截图/录屏时隐藏」（X11 / Wayland 没有对应接口）；没有输入法候选框让位检测。
+- 没有「截图/录屏时隐藏」（X11 / Wayland 没有对应接口）；没有输入法候选框让位检测和表格十字光标淡化。
 - Wayland 会话下不支持：滚轮翻滚、打字时自动半透明（移到文字上和拖选文字时的半透明可用）、粘贴动作、边框缩放“拔河”和系统忙碌转圈（合成器不向外提供这些信息）。
 
 常用命令：`catcursor --toggle`（暂停/恢复，可绑定快捷键）、`catcursor --quit`、`CATCURSOR_SCALE=1.5 catcursor`（手动指定缩放）。
@@ -175,4 +183,5 @@ sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev l
 ## 开源协议与致谢
 - 素材与创意源自　@bitan_builds
 - 架构与交互灵感源自 [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor)（MIT License，详见 `LICENSE-upstream.txt`）。
+- Windows / macOS 原生版由 [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native) 开发，本仓库在其基础上增加 Ubuntu / Linux 版。
 - 本项目基于 [MIT License](LICENSE) 开源。

@@ -56,7 +56,7 @@ Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
 Depends: libc6 (>= $GLIBC), libsystemd0, libx11-6, libxcomposite1, libxcursor1, libxfixes3, libxi6, libxrandr2
 Recommends: curl, gnome-shell-extension-appindicator | plasma-workspace, xwayland
 Maintainer: CatCursor contributors <noreply@github.com>
-Homepage: https://github.com/Nemo-TuTu/CatCursor-Native
+Homepage: https://github.com/dada-yying/CatCursor-Native
 Description: ultra-lightweight native desktop cat that chases your cursor
  A software-rendered desktop pet and animated cat cursor. Uses a few MB of
  memory and no GPU context, GTK, Qt or web runtime. Works in X11 sessions and,
