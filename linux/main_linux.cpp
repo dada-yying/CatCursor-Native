@@ -133,6 +133,7 @@ void spawnDetached(const std::vector<std::string>& args) {
 }
 
 // The Linux version is released separately from the Windows / macOS app (see src/app_version.h for theirs).
+constexpr const char* kLinuxRepoUrl = "https://github.com/dada-yying/CatCursor-Native";
 constexpr const char* kLinuxReleasesUrl = "https://github.com/dada-yying/CatCursor-Native/releases/latest";
 
 enum class YarnMode : int { Always = 0, HideOnFileDrag = 1, Disabled = 2 };
@@ -160,6 +161,7 @@ enum Cmd : int {
     CMD_TEXT_FADE,
     CMD_AUTOSTART,
     CMD_CHECK_UPDATES,
+    CMD_OPEN_REPO,
     CMD_TOGGLE,
     CMD_EXIT,
     CMD_OPACITY = 2000,     // + percent
@@ -1023,7 +1025,8 @@ struct App {
                 header(tr("语言 / Language", "Language / 语言")),
                 lang(tr("跟随系统", "Auto (System)"), LangMode::Auto), lang("简体中文", LangMode::Zh), lang("English", LangMode::En),
                 sep,
-                plain(tr("检查更新", "Check for Updates") + " (v" + cat::kAppVersion + ")", CMD_CHECK_UPDATES)}),
+                plain(tr("检查更新", "Check for Updates") + " (v" + cat::kAppVersion + ")", CMD_CHECK_UPDATES),
+                plain(tr("项目主页 (GitHub)", "GitHub Repository"), CMD_OPEN_REPO)}),
             sep,
             plain(userPaused ? tr("恢复猫猫", "Resume Cat") : tr("暂停猫猫", "Pause Cat"), CMD_TOGGLE),
             plain(tr("退出", "Quit"), CMD_EXIT),
@@ -1036,6 +1039,7 @@ struct App {
         if (id == CMD_EXIT) { closing = true; return; }
         if (id == CMD_TOGGLE) { userPaused = !userPaused; syncActiveState(); return; }
         if (id == CMD_CHECK_UPDATES) { startUpdateCheck(); return; }
+        if (id == CMD_OPEN_REPO) { spawnDetached({"xdg-open", kLinuxRepoUrl}); return; }
         if (id == CMD_AUTOSTART) { setAutoStart(!isAutoStartEnabled()); bus.menuChanged(); return; }
 
         if (in(CMD_COAT, 4)) cfg.coat = static_cast<cat::CatCoat>(id - CMD_COAT);

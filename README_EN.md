@@ -63,6 +63,7 @@ Not available on Wayland: scroll-wheel rolls, fading while typing, the paste ani
   - Auto-Pause in Fullscreen, Playful Animations, Pink Paw Pads, Walking Pawprints, Auto-Fade on Text Select, Launch at Login
   - Language: Auto / 简体中文 / English
   - Check for Updates: contacts this repository's Releases only when clicked
+  - GitHub Repository: opens this repository in the browser
 
 Settings live in `~/.config/catcursor/preferences.txt`; an existing `preferences.txt` beside the binary takes precedence.
 

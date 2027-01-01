@@ -78,6 +78,13 @@ export default class CatCursorBridge extends Extension {
         this._tracker = global.backend.get_cursor_tracker?.() ??
             Meta.CursorTracker.get_for_display(global.display);
 
+        // Up to GNOME 48 mutter shows the cursor again on every mouse event. Hide it in the same call, before it
+        // can reach the screen; waiting for the next poll would make the arrow flicker whenever the mouse moves.
+        this._visibilityId = this._tracker.connect('visibility-changed', () => {
+            if (this._hidden && !this._tracker.inhibit_cursor_visibility && this._tracker.get_pointer_visible())
+                this._tracker.set_pointer_visible(false);
+        });
+
         this._cursorTimerId = 0;
         this._cursorSerial = 0;
         this._cursorId = this._tracker.connect('cursor-changed', () => this._queueCursor());
@@ -101,6 +108,7 @@ export default class CatCursorBridge extends Extension {
         this._broadcast('Gone');
         this._reset();
         this._tracker.disconnect(this._cursorId);
+        this._tracker.disconnect(this._visibilityId);
         this._selection.disconnect(this._selectionId);
         this._selection = null;
         this._dbus.unexport();
@@ -242,24 +250,20 @@ export default class CatCursorBridge extends Extension {
     _syncCursor(hide) {
         // Hiding the cursor also drops pointer focus: windows would stop getting hover and clicks, and on
         // GNOME 50 the arrow returns with the next motion. Hold focus while hidden, as the shell's magnifier does.
+        if (hide === this._hidden)
+            return;
+        this._hidden = hide; // first: the visibility-changed handler looks at it
         const seat = Clutter.get_default_backend().get_default_seat();
-        if (hide && !this._hidden)
+        if (hide)
             seat.inhibit_unfocus();
-        if (this._tracker.inhibit_cursor_visibility) { // GNOME 48+
-            if (hide && !this._hidden)
-                this._tracker.inhibit_cursor_visibility();
-            else if (!hide && this._hidden)
-                this._tracker.uninhibit_cursor_visibility();
-        } else if (hide) {
-            // Other shell code may re-show the cursor (touch, magnifier...), so re-assert while hidden.
-            if (!this._hidden || this._tracker.get_pointer_visible())
-                this._tracker.set_pointer_visible(false);
-        } else if (this._hidden) {
-            this._tracker.set_pointer_visible(true);
-        }
-        if (!hide && this._hidden)
+        if (!this._tracker.inhibit_cursor_visibility)
+            this._tracker.set_pointer_visible(!hide);
+        else if (hide) // GNOME 49+
+            this._tracker.inhibit_cursor_visibility();
+        else
+            this._tracker.uninhibit_cursor_visibility();
+        if (!hide)
             seat.uninhibit_unfocus();
-        this._hidden = hide;
     }
 
     _emit(name, args) {
