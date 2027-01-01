@@ -96,7 +96,7 @@ sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev l
 ./dist_linux/catcursor --render-samples build_linux/samples
 ```
 
-The Ubuntu code lives in `linux/` and shares the rendering engine and animation logic in `src/` with the original project. The Windows / macOS sources kept here (`src/main.cpp`, `mac/`, ...) match the original and only make it easier to sync with it; this repository neither builds nor releases them.
+The version is in `linux/VERSION` and the changes in [`linux/CHANGELOG.md`](linux/CHANGELOG.md). The Ubuntu code lives in `linux/` and shares the rendering engine and animation logic in `src/` with the original project. The Windows / macOS sources kept here (`src/main.cpp`, `mac/`, ...) match the original and only make it easier to sync with it; this repository neither builds nor releases them.
 
 ## License & credits
 

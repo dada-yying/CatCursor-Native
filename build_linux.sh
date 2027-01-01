@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 BUILD_DIR="build_linux"
 DIST_DIR="dist_linux"
-APP_VERSION="${APP_VERSION:-$(sed -n 's/^#define CATCURSOR_VERSION_STR "\(.*\)"/\1/p' src/app_version.h)}"
+APP_VERSION="${APP_VERSION:-$(tr -d '[:space:]' < linux/VERSION)}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 UUID="catcursor@nemo-tutu.github.io"
 PKGS=(x11 xfixes xi xrandr xcursor xcomposite libsystemd)
