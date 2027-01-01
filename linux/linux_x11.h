@@ -3,6 +3,7 @@
 // X11 / XWayland layer: click-through ARGB sprites, monitor metrics, cursor classification, input polling.
 // Pure CPU software pipeline (XPutImage) - no GL / Vulkan / toolkit is ever loaded.
 
+#include "cursor_match.h"
 #include "mouse_play.h"
 #include "../src/canvas2d.h"
 #include "../src/laser.h"
@@ -57,20 +58,24 @@ struct SystemCursorState {
     bool isText = false;
     bool isBusy = false;
     int resizeKind = -1; // -1=none, 0=NWSE, 1=NESW, 2=WE, 3=NS, 4=ALL
+    int special = -1;    // -1=none, 5=not allowed, 6=crosshair (continues the resize numbers for drawing)
 };
 
 inline SystemCursorState classifyCursorName(const std::string& n) {
     static const std::map<std::string, int> kinds = {
-        {"nwse-resize", 0}, {"nw-resize", 0}, {"se-resize", 0}, {"size_fdiag", 0}, {"bd_double_arrow", 0},
+        {"nwse-resize", 0}, {"nw-resize", 0}, {"se-resize", 0}, {"size_fdiag", 0}, {"size-fdiag", 0}, {"bd_double_arrow", 0},
         {"top_left_corner", 0}, {"bottom_right_corner", 0},
-        {"nesw-resize", 1}, {"ne-resize", 1}, {"sw-resize", 1}, {"size_bdiag", 1}, {"fd_double_arrow", 1},
+        {"nesw-resize", 1}, {"ne-resize", 1}, {"sw-resize", 1}, {"size_bdiag", 1}, {"size-bdiag", 1}, {"fd_double_arrow", 1},
         {"top_right_corner", 1}, {"bottom_left_corner", 1},
-        {"ew-resize", 2}, {"e-resize", 2}, {"w-resize", 2}, {"col-resize", 2}, {"size_hor", 2},
+        {"ew-resize", 2}, {"e-resize", 2}, {"w-resize", 2}, {"col-resize", 2}, {"size_hor", 2}, {"size-hor", 2},
         {"sb_h_double_arrow", 2}, {"h_double_arrow", 2}, {"left_side", 2}, {"right_side", 2}, {"split_h", 2},
-        {"ns-resize", 3}, {"n-resize", 3}, {"s-resize", 3}, {"row-resize", 3}, {"size_ver", 3},
+        {"ns-resize", 3}, {"n-resize", 3}, {"s-resize", 3}, {"row-resize", 3}, {"size_ver", 3}, {"size-ver", 3}, {"double_arrow", 3},
         {"sb_v_double_arrow", 3}, {"v_double_arrow", 3}, {"top_side", 3}, {"bottom_side", 3}, {"split_v", 3},
-        {"size_all", 4}, {"fleur", 4}, {"all-scroll", 4}, {"all-resize", 4},
+        {"size_all", 4}, {"fleur", 4}, {"all-scroll", 4}, {"move", 4}, {"all-resize", 4},
         {"text", 10}, {"xterm", 10}, {"ibeam", 10}, {"vertical-text", 10},
+        {"not-allowed", 20}, {"no-drop", 20}, {"forbidden", 20}, {"crossed_circle", 20}, {"circle", 20},
+        {"dnd-none", 20}, {"dnd-no-drop", 20},
+        {"crosshair", 21}, {"cross", 21}, {"tcross", 21}, {"cross_reverse", 21}, {"cell", 21}, {"plus", 21},
         {"wait", 11}, {"watch", 11}, {"progress", 11}, {"left_ptr_watch", 11}, {"half-busy", 11},
     };
     SystemCursorState st;
@@ -78,6 +83,7 @@ inline SystemCursorState classifyCursorName(const std::string& n) {
     if (it == kinds.end()) return st;
     if (it->second == 10) st.isText = true;
     else if (it->second == 11) st.isBusy = true;
+    else if (it->second >= 20) st.special = it->second - 15;
     else st.resizeKind = it->second;
     return st;
 }
@@ -313,6 +319,22 @@ public:
 
     void invalidateCursor() { cursorDirty_ = true; }
 
+    // For cursors that arrive as a picture only (w * h alpha bytes).
+    SystemCursorState classifyOutline(int w, int h, int hotX, int hotY, const uint8_t* alpha) {
+        SystemCursorState st;
+        if (w <= 0 || h <= 0) return st;
+        if (looksLikeTextCursor(w, h, hotX, hotY, alpha)) {
+            st.isText = true;
+            return st;
+        }
+        CursorOutline o = CursorOutline::of(w, h, hotX, hotY, [&](int x, int y) { return int(alpha[y * w + x]); });
+        matcher_.loadOnce(XcursorGetTheme(dpy));
+        std::string name = matcher_.match(o);
+        if (!name.empty()) return classifyCursorName(name);
+        st.resizeKind = o.doubleArrowKind();
+        return st;
+    }
+
     const SystemCursorState& cursorState() {
         if (!cursorDirty_) return cursorState_;
         cursorDirty_ = false;
@@ -326,7 +348,7 @@ public:
         if (name.empty()) { // not from the theme at all: judge by shape
             std::vector<uint8_t> alpha(size_t(ci->width) * ci->height);
             for (size_t i = 0; i < alpha.size(); ++i) alpha[i] = static_cast<uint8_t>(ci->pixels[i] >> 24);
-            cursorState_.isText = looksLikeTextCursor(ci->width, ci->height, ci->xhot, ci->yhot, alpha.data());
+            cursorState_ = classifyOutline(ci->width, ci->height, ci->xhot, ci->yhot, alpha.data());
         }
         XFree(ci);
         return cursorState_;
@@ -449,6 +471,7 @@ private:
     ::Window overlayWin_ = 0;
     std::array<char, 32> modifierKeys_{};
     bool cursorDirty_ = true;
+    CursorMatcher matcher_;
     SystemCursorState cursorState_;
     std::vector<ThemeCursor> themeCursors_;
 };
@@ -654,15 +677,17 @@ public:
     void hide() { sprite_.hide(); }
     LayeredSprite& sprite() { return sprite_; }
 
-    void update(cat::CursorStyle style, int qx, int qy, int resizeKind, double px, double py, double scale) {
+    // kind: -1 = the style's own pointer, 0..4 = resize / move arrows, 5 = not allowed, 6 = crosshair
+    void update(cat::CursorStyle style, int qx, int qy, int kind, double px, double py, double scale) {
         if (std::fabs(scale - scale_) > 0.001) {
             clearCache(scale);
         }
         int key;
         hotX_ = hotY_ = 16.0 + PAD;
         bool red = style == cat::CursorStyle::LaserDot;
-        if (resizeKind >= 0) {
-            key = 100 + resizeKind + (red ? 10 : 0);
+        int tint = red ? 1 : style == cat::CursorStyle::Dot ? 2 : style == static_cast<cat::CursorStyle>(kMouseCursorStyle) ? 3 : 0;
+        if (kind >= 0) {
+            key = 100 + kind + tint * 10;
         } else if (red) {
             key = 200;
         } else if (style == cat::CursorStyle::Dot) {
@@ -680,7 +705,12 @@ public:
             c.resize(phys, phys, nullptr);
             c.clear();
             double o = PAD * scale;
-            if (resizeKind >= 0) cat::LaserCursor::drawResizeArrow(c, o, o, scale, resizeKind, red);
+            if (kind == 5) drawNotAllowed(c, o + 16.0 * scale, o + 16.0 * scale, scale);
+            else if (kind == 6) drawCrosshair(c, o + 16.0 * scale, o + 16.0 * scale, scale, cat::RGBA::fromHex(kTints[tint]));
+            else if (kind >= 0) {
+                cat::LaserCursor::drawResizeArrow(c, o, o, scale, kind, red);
+                if (tint >= 2) recolorGreen(const_cast<uint32_t*>(c.pixels()), phys * phys, kTints[tint]);
+            }
             else if (key == 200) cat::LaserCursor::drawLaserDot(c, o, o, scale);
             else if (key == 201) cat::LaserCursor::drawDot(c, o, o, scale);
             else cat::LaserCursor::drawCatnipWand(c, o, o, scale, double(qx) / cat::LaserCursor::QX_HALF,
@@ -720,6 +750,52 @@ public:
     }
 
 private:
+    static constexpr uint32_t kTints[4] = {0x189E43, 0xE82D35, 0x2B2E36, 0x7E8798}; // wand, laser, black dot, mouse
+
+    static void drawNotAllowed(cat::Canvas2D& c, double x, double y, double s) {
+        for (int pass = 0; pass < 2; ++pass) {
+            c.setStrokeStyle(cat::RGBA::fromHex(pass ? 0xE03B3B : 0xFFFFFF));
+            c.setLineWidth((pass ? 2.9 : 6.0) * s);
+            c.beginPath();
+            c.arc(x, y, 8.4 * s, 0.0, cat::TAU);
+            c.closePath();
+            c.stroke();
+            c.beginPath();
+            c.moveTo(x - 5.6 * s, y - 5.6 * s);
+            c.lineTo(x + 5.6 * s, y + 5.6 * s);
+            c.stroke();
+        }
+    }
+
+    static void drawCrosshair(cat::Canvas2D& c, double x, double y, double s, cat::RGBA col) {
+        for (int pass = 0; pass < 2; ++pass) {
+            c.setStrokeStyle(pass ? col : cat::RGBA::fromHex(0xFFFFFF));
+            c.setLineWidth((pass ? 1.9 : 4.6) * s);
+            for (int i = 0; i < 2; ++i) {
+                c.beginPath();
+                c.moveTo(x - (i ? 0.0 : 10.0) * s, y - (i ? 10.0 : 0.0) * s);
+                c.lineTo(x + (i ? 0.0 : 10.0) * s, y + (i ? 10.0 : 0.0) * s);
+                c.stroke();
+            }
+        }
+    }
+
+    // The shared arrows come in green and red. Every green pixel is white mixed with 0x189E43, so the share of
+    // green can be read off the red channel and given another colour (premultiplied ARGB).
+    static void recolorGreen(uint32_t* px, int count, uint32_t rgb) {
+        for (int i = 0; i < count; ++i) {
+            double a = px[i] >> 24, r = (px[i] >> 16) & 255, g = (px[i] >> 8) & 255;
+            if (a <= 0.0 || g - r < 2.0) continue;
+            double k = std::clamp((a - r) / (a * (255.0 - 0x18) / 255.0), 0.0, 1.0);
+            uint32_t out = uint32_t(a) << 24;
+            for (int sh : {16, 8, 0}) {
+                double target = double((rgb >> sh) & 255u) / 255.0;
+                out |= uint32_t(std::lround(a * (1.0 - k + k * target))) << sh;
+            }
+            px[i] = out;
+        }
+    }
+
     void clearCache(double scale) {
         shown_ = nullptr;
         shownKey_ = -1;

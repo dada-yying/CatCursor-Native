@@ -282,7 +282,7 @@ struct App {
 
     // Fading
     SystemCursorState sysCursor;
-    double busySinceMs = 0, textHoverSinceMs = 0, textLeftSinceMs = 0, lastKeyMs = -1e9, lastKeyPollMs = 0;
+    double lastBusyMs = -1e9, busySinceMs = 0, textHoverSinceMs = 0, textLeftSinceMs = 0, lastKeyMs = -1e9, lastKeyPollMs = 0;
     bool textHover = false, prevPaste = false;
     double catAlpha = 255.0, catAlphaTarget = 255.0;
 
@@ -438,7 +438,7 @@ struct App {
     void updateCursorOverlay() {
         syncCursorVisibility();
         if (!wantCursorReplaced() || ptr.overShellUi) return;
-        int kind = resizeTug ? std::max(0, resizeKind) : sysCursor.resizeKind;
+        int kind = resizeTug ? std::max(0, resizeKind) : sysCursor.resizeKind >= 0 ? sysCursor.resizeKind : sysCursor.special;
         if (dragging && kind < 0) {
             cursor.hide();
             return;
@@ -694,7 +694,7 @@ struct App {
         in.catState = p.state;
         in.away = catAway(p.pose.root.yaw, p.state);
         in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
-                  !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0;
+                  !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0 && sysCursor.special < 0;
         switch (mouse.update(in, dt)) {
             case MousePlay::Action::SwatLeft: ctrl->trigger(cat::ClipId::PawLeft); break;
             case MousePlay::Action::SwatRight: ctrl->trigger(cat::ClipId::PawRight); break;
@@ -805,7 +805,9 @@ struct App {
     }
 
     void updateBusyAndText(double now) {
-        if (cfg.funAnimations && sysCursor.isBusy) {
+        if (sysCursor.isBusy) lastBusyMs = now;
+        // An animated cursor is not recognised in every single phase: bridge short gaps.
+        if (cfg.funAnimations && (sysCursor.isBusy || (busySinceMs > 0.0 && now - lastBusyMs < 400.0))) {
             if (busySinceMs == 0.0) busySinceMs = now;
             ctrl->setSystemLoading(now - busySinceMs >= 150.0);
         } else {
@@ -1313,8 +1315,7 @@ struct App {
         bus.onBridgeSelection = [this](int kind) { if (bridge) onSelection(kind == 1, nowMs()); };
         bus.onBridgeCursor = [this](int w, int h, int hx, int hy, const uint8_t* alpha) {
             if (!bridge) return;
-            sysCursor = {};
-            sysCursor.isText = looksLikeTextCursor(w, h, hx, hy, alpha);
+            sysCursor = x.classifyOutline(w, h, hx, hy, alpha);
             if (!suspended) wake(nowMs());
         };
         bus.onBridgeAvailable = [this](bool ok) { onBridgeAvailable(ok); };
@@ -1519,6 +1520,20 @@ int selfTest() {
               !shape({"...#...", "..###..", ".#####.", "#######", "..###..", "..###..", "..###..", "..###..", "..###..",
                       "#######", ".#####.", "..###..", "...#..."}),
               "Cursor shape: I-beam recognised, resize arrow is not");
+        auto arrow = [](bool diagonal) { // a theme nobody has: a plain double arrow drawn here
+            constexpr int N = 32;
+            std::vector<uint8_t> a(N * N, 0);
+            for (int y = 0; y < N; ++y) {
+                for (int x = 0; x < N; ++x) {
+                    double px = x - 15.5, py = y - 15.5;
+                    double u = diagonal ? (px + py) * 0.7071 : px, v = std::fabs(diagonal ? (px - py) * 0.7071 : py);
+                    double au = std::fabs(u);
+                    if (au < 13.0 && v < (au > 6.0 ? (13.0 - au) * 0.75 : 1.6)) a[size_t(y * N + x)] = 255;
+                }
+            }
+            return CursorOutline::of(N, N, 15, 15, [&](int x, int y) { return int(a[size_t(y * N + x)]); }).doubleArrowKind();
+        };
+        check(arrow(false) == 2 && arrow(true) == 0, "Cursor shape: resize arrows of an unknown theme");
     }
     check(cat::compareSemVer("1.1.4", "v1.1.5") == -1 &&
           cat::extractTagFromReleaseUrl("https://github.com/a/b/releases/tag/v1.2.0") == "v1.2.0", "Update tag parsing");

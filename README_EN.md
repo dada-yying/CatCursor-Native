@@ -34,7 +34,7 @@ Open **CatCursor** from the app grid or run `catcursor`. A cat icon appears in t
 | Other X11 desktops (XFCE, KDE X11, ...) | Uses standard X11 interfaces, not individually tested; the tray icon needs StatusNotifierItem support |
 | Other Wayland desktops (KDE, Sway, ...) | Not supported |
 
-Not available on Wayland: scroll-wheel rolls, fading while typing, the paste animation, the window-border tug-of-war and the busy spinner. The compositor does not expose that information to ordinary apps.
+Not available on Wayland: scroll-wheel rolls, fading while typing and the paste animation. The compositor does not expose that information to ordinary apps.
 
 ## Interactions
 
@@ -50,7 +50,7 @@ Not available on Wayland: scroll-wheel rolls, fading while typing, the paste ani
 | Triple click | Shows a `MEOW!` bubble |
 | Copy | Picks up a tiny note |
 | Scroll the wheel (X11 only) | Curls up and rolls |
-| Drag a window border (X11 only) | Joins in with a tug-of-war |
+| Drag a window border | Joins in with a tug-of-war |
 
 ### Play with the little mouse
 
@@ -72,6 +72,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
 - **Cat Coat**: Black / Orange / Calico (default) / Jianzhou
 - **Cat Size** and **Opacity** (20%–100%)
 - **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
+  - Except with the native cursor, the pointer changes with its purpose: double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
 - **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; the yarn ball can hide on file drags, always show, or be off
 - **Settings**:
   - Frame Rate Cap: Auto (up to 120 Hz) / 60 FPS / 30 FPS
