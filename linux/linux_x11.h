@@ -681,13 +681,14 @@ class CursorOverlay {
 public:
     static constexpr double CANVAS = 36.0; // 32 logical units + 2 margin on each side
     static constexpr double PAD = 2.0;
+    static constexpr int kTextPointer = 7;
 
     bool create(X11Display& x) { return sprite_.create(x, "CatCursor pointer"); }
     void destroy() { sprite_.destroy(); }
     void hide() { sprite_.hide(); }
     LayeredSprite& sprite() { return sprite_; }
 
-    // kind: -1 = the style's own pointer, 0..4 = resize / move arrows, 5 = not allowed, 6 = crosshair
+    // kind: -1 = the style's own pointer, 0..4 = resize / move arrows, 5 = not allowed, 6 = crosshair, 7 = text
     void update(cat::CursorStyle style, int qx, int qy, int kind, double px, double py, double scale) {
         if (std::fabs(scale - scale_) > 0.001) {
             clearCache(scale);
@@ -717,6 +718,7 @@ public:
             double o = PAD * scale;
             if (kind == 5) drawNotAllowed(c, o + 16.0 * scale, o + 16.0 * scale, scale);
             else if (kind == 6) drawCrosshair(c, o + 16.0 * scale, o + 16.0 * scale, scale, cat::RGBA::fromHex(kTints[tint]));
+            else if (kind == kTextPointer) drawTextBar(c, o + 16.0 * scale, o + 16.0 * scale, scale, cat::RGBA::fromHex(kTints[tint]));
             else if (kind >= 0) {
                 cat::LaserCursor::drawResizeArrow(c, o, o, scale, kind, red);
                 if (tint >= 2) recolorGreen(const_cast<uint32_t*>(c.pixels()), phys * phys, kTints[tint]);
@@ -785,6 +787,25 @@ private:
                 c.beginPath();
                 c.moveTo(x - (i ? 0.0 : 10.0) * s, y - (i ? 10.0 : 0.0) * s);
                 c.lineTo(x + (i ? 0.0 : 10.0) * s, y + (i ? 10.0 : 0.0) * s);
+                c.stroke();
+            }
+        }
+    }
+
+    // I-beam with the hotspot in the middle of the stem
+    static void drawTextBar(cat::Canvas2D& c, double x, double y, double s, cat::RGBA col) {
+        for (int pass = 0; pass < 2; ++pass) {
+            c.setStrokeStyle(pass ? col : cat::RGBA::fromHex(0xFFFFFF));
+            c.setLineWidth((pass ? 1.9 : 4.4) * s);
+            c.beginPath();
+            c.moveTo(x, y - 8.0 * s);
+            c.lineTo(x, y + 8.0 * s);
+            c.stroke();
+            for (double end : {-1.0, 1.0}) {
+                c.beginPath();
+                c.moveTo(x - 3.8 * s, y + end * 9.6 * s);
+                c.quadraticCurveTo(x - 0.6 * s, y + end * 9.6 * s, x, y + end * 7.6 * s);
+                c.quadraticCurveTo(x + 0.6 * s, y + end * 9.6 * s, x + 3.8 * s, y + end * 9.6 * s);
                 c.stroke();
             }
         }
