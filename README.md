@@ -96,7 +96,7 @@ sudo apt install g++ pkg-config libx11-dev libxext-dev libxfixes-dev libxi-dev l
 ./dist_linux/catcursor --render-samples build_linux/samples
 ```
 
-Ubuntu 版的代码在 `linux/`，与原项目共用 `src/` 里的渲染引擎和动作逻辑。仓库中保留的 Windows / macOS 源码（`src/main.cpp`、`mac/` 等）与原项目一致，仅为方便同步上游更新，本仓库不构建也不发布。
+版本号在 `linux/VERSION`，更新记录在 [`linux/CHANGELOG.md`](linux/CHANGELOG.md)。Ubuntu 版的代码在 `linux/`，与原项目共用 `src/` 里的渲染引擎和动作逻辑。仓库中保留的 Windows / macOS 源码（`src/main.cpp`、`mac/` 等）与原项目一致，仅为方便同步上游更新，本仓库不构建也不发布。
 
 ## 开源协议与致谢
 

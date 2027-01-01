@@ -1,26 +1,46 @@
 name: Build & Release (Ubuntu / Linux)
 
+# Pull requests are built and tested. When linux/VERSION on main names a version that has no
+# release yet, that version is published; every other push to main is only built and tested.
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
     name: Linux (Ubuntu 22.04+ x64)
     runs-on: ubuntu-22.04 # oldest supported release, so the package also installs on every newer one
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Read version & release notes
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(tr -d '[:space:]' < linux/VERSION)"
+          ./linux/release-notes.sh "$version"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          publish=true
+          if grep -qxF "v$version" <<< "$tags"; then publish=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Version $version, not released yet: $publish" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install build dependencies
         run: |
@@ -29,11 +49,7 @@ jobs:
             libxrandr-dev libxcursor-dev libxcomposite-dev libsystemd-dev xvfb
 
       - name: Build .deb & portable tarball
-        run: |
-          if [[ "$GITHUB_REF_NAME" == v* ]]; then
-            export APP_VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          ./build_linux.sh
+        run: ./build_linux.sh
 
       - name: Run Linux self-test & verify no GPU / toolkit libraries
         run: |
@@ -56,9 +72,11 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [build-linux]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build-linux.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -69,23 +87,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -lh release-assets
-
-      - name: Create or update GitHub Release
+      - name: Create GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-linux.outputs.version }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              release-assets/*.deb \
-              release-assets/*.tar.gz \
-              --clobber
-          else
-            gh release create "$TAG" \
-              release-assets/*.deb \
-              release-assets/*.tar.gz \
-              --title "$TAG" \
-              --generate-notes
-          fi
+          ls -lh release-assets
+          ./linux/release-notes.sh "$VERSION" > notes.md
+          gh release create "v$VERSION" \
+            release-assets/*.deb \
+            release-assets/*.tar.gz \
+            --target "$GITHUB_SHA" \
+            --title "v$VERSION" \
+            --notes-file notes.md
