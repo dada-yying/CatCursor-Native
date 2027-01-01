@@ -282,6 +282,9 @@ struct App {
 
     // Fading
     SystemCursorState sysCursor;
+    SystemCursorState shellCursor; // Wayland: the cursor as the shell extension reports it
+    bool overXWindow = false;      // Wayland: the pointer is over a window that runs through XWayland
+    double xPtrX = 0, xPtrY = 0, sinceXMotion = 0, lastPtrX = 0, lastPtrY = 0;
     double lastBusyMs = -1e9, busySinceMs = 0, textHoverSinceMs = 0, textLeftSinceMs = 0, lastKeyMs = -1e9, lastKeyPollMs = 0;
     bool textHover = false, prevPaste = false;
     double catAlpha = 255.0, catAlphaTarget = 255.0;
@@ -804,6 +807,32 @@ struct App {
         ctrl->setWallEdge(wall);
     }
 
+    // XWayland waits for the compositor to paint a cursor before it hands over the next one, so while we hide the
+    // cursor the shell is stuck with an old picture for every X11 window. The X server itself does know the cursor.
+    // It sees the pointer move only over such windows, which tells us whom to ask.
+    void updateSystemCursor() {
+        if (!wayland) {
+            sysCursor = x.cursorState();
+            return;
+        }
+        if (!bridge) return;
+        PointerSample q = x.queryPointer();
+        trackXPointer(q.x, q.y);
+        sysCursor = overXWindow ? x.cursorState() : shellCursor;
+    }
+
+    void trackXPointer(double qx, double qy) {
+        sinceXMotion += std::hypot(ptr.x - lastPtrX, ptr.y - lastPtrY);
+        lastPtrX = ptr.x; lastPtrY = ptr.y;
+        if (qx != xPtrX || qy != xPtrY) {
+            xPtrX = qx; xPtrY = qy;
+            sinceXMotion = 0.0;
+            overXWindow = true;
+        } else if (sinceXMotion > 6.0) {
+            overXWindow = false;
+        }
+    }
+
     void updateBusyAndText(double now) {
         if (sysCursor.isBusy) lastBusyMs = now;
         // An animated cursor is not recognised in every single phase: bridge short gaps.
@@ -1228,7 +1257,8 @@ struct App {
         if (!wayland || ok == bridge) return;
         bridge = ok;
         haveBridgeState = false;
-        sysCursor = {};
+        sysCursor = shellCursor = {};
+        overXWindow = false;
         sentBridge = -1;
         if (!suspended) resumeInput();
         else if (ok) syncCursorVisibility();
@@ -1315,7 +1345,7 @@ struct App {
         bus.onBridgeSelection = [this](int kind) { if (bridge) onSelection(kind == 1, nowMs()); };
         bus.onBridgeCursor = [this](int w, int h, int hx, int hy, const uint8_t* alpha) {
             if (!bridge) return;
-            sysCursor = x.classifyOutline(w, h, hx, hy, alpha);
+            shellCursor = x.classifyOutline(w, h, hx, hy, alpha);
             if (!suspended) wake(nowMs());
         };
         bus.onBridgeAvailable = [this](bool ok) { onBridgeAvailable(ok); };
@@ -1370,7 +1400,7 @@ struct App {
             if (now >= nextSlowMs) slowTick(now);
             if (!suspended && now >= nextFrameMs) {
                 if (!bridge) samplePointer();
-                if (!wayland) sysCursor = x.cursorState();
+                updateSystemCursor();
                 pollPointer(now);
                 renderFrame(now);
                 scheduleNext(now);
@@ -1630,6 +1660,15 @@ int selfTest() {
             }
             check(lowest > 50.0 && swatted && !early,
                   "Mouse chase up the screen: cat stays below the mouse, swats only from the side");
+            app.lastPtrX = app.ptr.x; app.lastPtrY = app.ptr.y;
+            app.xPtrX = app.xPtrY = app.sinceXMotion = 0.0;
+            app.ptr.x += 4; app.trackXPointer(app.ptr.x, app.ptr.y); // both move: over an X11 window
+            bool overX = app.overXWindow;
+            app.ptr.x += 4; app.trackXPointer(app.xPtrX, app.xPtrY); // the X server lags behind a little
+            overX &= app.overXWindow;
+            app.ptr.x += 4; app.trackXPointer(app.xPtrX, app.xPtrY); // it does not follow: a Wayland window
+            check(overX && !app.overXWindow, "XWayland: tells X11 windows from Wayland ones");
+
             app.endMouseGame();
             bool ahead = true;
             for (auto style : {cat::CursorStyle::CatnipWand, cat::CursorStyle::LaserDot, cat::CursorStyle::Dot, cat::CursorStyle::SystemNative}) {
