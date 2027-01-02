@@ -79,7 +79,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
 - **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
   - Except with the native cursor, the pointer changes with its purpose: a text bar over text and input fields, double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
 - **Play with the Cat**: dried fish / butterfly / belly up / wave / dance / make biscuits
-- **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; the yarn ball can hide on file drags, always show, or be off
+- **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; follow distance 0.50×–3.00×; Avoid Cursor at Rest (on by default: the cat turns aside instead of stopping on top of the pointer); the yarn ball can hide on file drags, always show, or be off
 - **Settings**:
   - Frame Rate Cap: Auto (up to 120 Hz) / 60 FPS / 30 FPS
   - Auto-Pause in Fullscreen, Playful Animations, Pink Paw Pads, Walking Pawprints, Auto-Fade on Text Select, Launch at Login

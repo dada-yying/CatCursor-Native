@@ -160,6 +160,7 @@ enum Cmd : int {
     CMD_PAW_PADS,
     CMD_PAWPRINTS,
     CMD_TEXT_FADE,
+    CMD_AVOID_CURSOR,
     CMD_AUTOSTART,
     CMD_CHECK_UPDATES,
     CMD_OPEN_REPO,
@@ -168,6 +169,7 @@ enum Cmd : int {
     CMD_ACT = 1800,         // + Act
     CMD_OPACITY = 2000,     // + percent
     CMD_FOLLOW = 3000,      // + speed percent or kFollowSpeedClassic
+    CMD_DISTANCE = 3500,    // + distance percent
 };
 
 struct Settings {
@@ -185,6 +187,9 @@ struct Settings {
     int followSpeed = cat::kFollowSpeedDefault;
     bool showPawprints = false;
     bool showPawPads = true;
+    int pauseHotkey = 0;     // not available on Linux; kept for the same reason as hideFromCapture
+    int followDistance = cat::kDistanceDefault;
+    bool avoidCursor = true;
 
     bool operator==(const Settings&) const = default;
 
@@ -215,6 +220,9 @@ struct Settings {
         next(range(0, cat::kFollowSpeedMaxPct), [&](int v) { followSpeed = cat::normalizeFollowSpeed(v); });
         next(range(0, 1), [&](int v) { showPawprints = v; });
         next(range(0, 1), [&](int v) { showPawPads = v; });
+        next([](int) { return true; }, [&](int v) { pauseHotkey = v; });
+        next([](int) { return true; }, [&](int v) { followDistance = cat::normalizeDistance(v); });
+        next(range(0, 1), [&](int v) { avoidCursor = v; });
         return true;
     }
 
@@ -225,7 +233,8 @@ struct Settings {
         f << names[ci] << "\n" << sizeVal << "\n" << fpsCap << "\n" << static_cast<int>(cursorStyle) << "\n"
           << autoPauseFullscreen << "\n" << static_cast<int>(yarnMode) << "\n" << hideFromCapture << "\n"
           << funAnimations << "\n" << fadeOnTextSelect << "\n" << static_cast<int>(langMode) << "\n"
-          << opacityPct << "\n" << followSpeed << "\n" << showPawprints << "\n" << showPawPads << "\n";
+          << opacityPct << "\n" << followSpeed << "\n" << showPawprints << "\n" << showPawPads << "\n"
+          << pauseHotkey << "\n" << followDistance << "\n" << avoidCursor << "\n";
         f.flush();
         return f.good();
     }
@@ -235,6 +244,7 @@ struct App {
     X11Display x;
     SessionBus bus;
     Settings cfg;
+    bool keepPrefs = true; // off in the self-test: it must not touch the user's settings
 
     cat::RasterScratch scratch;
     LayeredSprite catWin, yarnWin;
@@ -332,6 +342,7 @@ struct App {
     }
 
     void savePrefs() const {
+        if (!keepPrefs) return;
         std::error_code ec;
         fs::path p = prefsPath();
         fs::create_directories(p.parent_path(), ec);
@@ -409,7 +420,8 @@ struct App {
 
     void ensureController(double now) {
         if (ctrl) return;
-        ctrl = std::make_unique<cat::CatController>(dipX(ptr.x), dipY(ptr.y), cfg.sizeVal / 100.0, false);
+        ctrl = std::make_unique<cat::CatController>(dipX(ptr.x), dipY(ptr.y), cfg.sizeVal / 100.0, false, cfg.followDistance);
+        ctrl->setAvoidCursor(cfg.avoidCursor);
         ctrl->setBounds(viewW, viewH);
         ctrl->setFollowSpeed(cfg.followSpeed);
         ctrl->setFunAnimations(cfg.funAnimations);
@@ -698,9 +710,15 @@ struct App {
     void updateCatDrop(const cat::CatController::FrameOut& p, double dt) {
         bool chasing = !dragging && !yarnActive && !filePush && !resizeTug;
         double away = chasing ? catAway(p.pose.root.yaw, p.state) : 0.0;
-        catDropTarget = std::min(catDropFor(away, p.scale), std::max(0.0, viewH - 6.0 - p.y));
+        catDropTarget = std::min(catDropFor(away, p.scale, cfg.followDistance / 100.0), std::max(0.0, viewH - 6.0 - p.y));
         catDrop += (catDropTarget - catDrop) * (1.0 - std::exp(-dt / 0.11));
         if (std::fabs(catDrop - catDropTarget) < 0.3) catDrop = catDropTarget;
+    }
+
+    // Parked further off than its paws reach (long follow distance), the cat must not swat at thin air.
+    bool inReach(const cat::CatController::FrameOut& p) const {
+        double d = std::hypot(dipX(ptr.x) - p.x, (dipY(ptr.y) - p.y) / cat::CatController::DV);
+        return d <= (cat::kBaseDistance + kReachSlack) * p.scale;
     }
 
     void updateMouse(const cat::CatController::FrameOut& p, double dt, double now) {
@@ -710,7 +728,7 @@ struct App {
         in.catX = p.x; in.catY = p.y;
         in.catScale = p.scale;
         in.catState = p.state;
-        in.away = catAway(p.pose.root.yaw, p.state);
+        in.away = inReach(p) ? catAway(p.pose.root.yaw, p.state) : 1.0;
         in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
                   !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0 && sysCursor.special < 0 && !acts.playing();
         switch (mouse.update(in, dt)) {
@@ -736,6 +754,7 @@ struct App {
         in.batPointer = canReplaceCursor() && !mouseActive() && cfg.cursorStyle != cat::CursorStyle::SystemNative && sysCursor.special < 0;
         in.unreachable = !wandActive();
         in.away = catAway(p.pose.root.yaw, p.state);
+        in.reach = inReach(p);
         switch (acts.update(in, dt)) {
             case CatActs::Command::KeepSitting: ctrl->trigger(cat::ClipId::Sit); break;
             case CatActs::Command::SwatLeft: ctrl->trigger(cat::ClipId::PawLeft); wandHitIn = 0.17; wandHitDir = 1.0; break;
@@ -1120,6 +1139,14 @@ struct App {
         behave.push_back(radio(tr("经典跟手", "Classic"), CMD_FOLLOW + cat::kFollowSpeedClassic,
                                cfg.followSpeed == cat::kFollowSpeedClassic));
         behave.push_back(sep);
+        behave.push_back(header(tr("跟随指针距离", "Follow Distance")));
+        for (int v : {50, 75, 100, 150, 200, 250, 300}) {
+            char b[16];
+            std::snprintf(b, sizeof(b), "%.2f×", v / 100.0);
+            behave.push_back(radio(b, CMD_DISTANCE + v, cfg.followDistance == v));
+        }
+        behave.push_back(check(tr("静止防遮挡", "Avoid Cursor at Rest"), CMD_AVOID_CURSOR, cfg.avoidCursor));
+        behave.push_back(sep);
         behave.push_back(header(tr("拖动毛线球", "Drag Yarn Ball")));
         auto yarnItem = [&](std::string l, YarnMode m) { return radio(std::move(l), CMD_YARN + int(m), cfg.yarnMode == m); };
         behave.push_back(yarnItem(tr("拖动文件时隐藏", "Hide on File Drag"), YarnMode::HideOnFileDrag));
@@ -1209,6 +1236,11 @@ struct App {
             cfg.followSpeed = cat::normalizeFollowSpeed(id - CMD_FOLLOW);
             if (ctrl) ctrl->setFollowSpeed(cfg.followSpeed);
         }
+        else if (in(CMD_DISTANCE + cat::kDistanceMin, cat::kDistanceMax - cat::kDistanceMin + 1)) {
+            cfg.followDistance = cat::normalizeDistance(id - CMD_DISTANCE);
+            if (ctrl) ctrl->setFollowDistance(cfg.followDistance);
+        }
+        else if (id == CMD_AVOID_CURSOR) { cfg.avoidCursor = !cfg.avoidCursor; if (ctrl) ctrl->setAvoidCursor(cfg.avoidCursor); }
         else if (id == CMD_AUTO_FS) { cfg.autoPauseFullscreen = !cfg.autoPauseFullscreen; checkFullscreen(); }
         else if (id == CMD_FUN_ANIMS) { cfg.funAnimations = !cfg.funAnimations; if (ctrl) ctrl->setFunAnimations(cfg.funAnimations); }
         else if (id == CMD_PAW_PADS) cfg.showPawPads = !cfg.showPawPads;
@@ -1610,9 +1642,14 @@ int selfTest() {
     a.coat = cat::CatCoat::Jianzhou; a.sizeVal = 116; a.fpsCap = 60; a.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
     a.yarnMode = YarnMode::Disabled; a.langMode = LangMode::En; a.opacityPct = 70; a.followSpeed = 180;
     a.showPawprints = true; a.showPawPads = false; a.hideFromCapture = 1; a.fadeOnTextSelect = false;
+    a.pauseHotkey = 65617; a.followDistance = 155; a.avoidCursor = false;
     char tmp[] = "/tmp/catcursor-selftest-XXXXXX";
     int tfd = mkstemp(tmp);
     check(tfd >= 0 && a.save(tmp) && b.load(tmp) && a == b, "Preferences round-trip");
+    std::ofstream(tmp, std::ios::trunc) << "calico\n78\n0\n0\n1\n1\n0\n1\n1\n0\n100\n180\n0\n1\n"; // written by 1.3.0
+    Settings old;
+    check(old.load(tmp) && old.followSpeed == 180 && old.followDistance == cat::kDistanceDefault && old.avoidCursor,
+          "Preferences of older versions get the default follow distance");
     if (tfd >= 0) { ::close(tfd); unlink(tmp); }
 
     check(classifyCursorName("xterm").isText && classifyCursorName("watch").isBusy &&
@@ -1654,6 +1691,7 @@ int selfTest() {
         std::printf("[SKIP] X11 window tests (no DISPLAY)\n");
     } else {
         App app;
+        app.keepPrefs = false;
         app.cfg.langMode = LangMode::En;
         bool ok = app.init();
         check(ok, "X11 display, ARGB visual, XFixes and click-through windows");
@@ -1770,6 +1808,59 @@ int selfTest() {
             }
             app.cfg.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
             check(ahead, "Chase up the screen: the cat does not cover any pointer style");
+
+            // Follow distance and avoiding the resting pointer, as set from the menu.
+            bool parked = true, covered = false;
+            auto gap = [&] {
+                const auto& p = app.ctrl->update(0.0, t);
+                return std::hypot(app.dipX(app.ptr.x) - p.x, (app.dipY(app.ptr.y) - p.y) / cat::CatController::DV) / p.scale;
+            };
+            auto coversPointer = [&] { // the tip of an arrow or its shaft
+                auto& c = app.catWin.canvas();
+                auto at = [&](double dx, double dy) {
+                    int px = static_cast<int>(std::lround(app.ptr.x - app.catWin.x() + dx * app.scale));
+                    int py = static_cast<int>(std::lround(app.ptr.y - app.catWin.y() + dy * app.scale));
+                    return px >= 0 && py >= 0 && px < c.width() && py < c.height() && (c.pixels()[py * c.width() + px] >> 24) > 40;
+                };
+                return at(0, 0) || at(4, 9);
+            };
+            app.cfg.cursorStyle = cat::CursorStyle::SystemNative;
+            for (int pct : {50, 100, 200, 300}) {
+                app.onCommand(CMD_DISTANCE + pct);
+                app.ptr.y = app.mon.rect.top + 700;
+                rest(300);
+                for (int i = 0; i < 45; ++i) { app.ptr.y -= 9; step(0); }
+                int n = 0;
+                for (int i = 0; i < 300; ++i) { rest(1); n += coversPointer(); }
+                if (std::getenv("CATCURSOR_DEBUG")) std::printf("distance %d: gap %.1f, covered %d/300\n", pct, gap(), n);
+                parked &= app.cfg.followDistance == pct && std::fabs(gap() - cat::kBaseDistance * pct / 100.0) < 4.0;
+                covered |= pct >= 100 && coversPointer();
+            }
+            check(parked && !covered, "Follow distance: the cat rests as far away as the menu says and does not cover the pointer");
+            auto swats = [&](int pct, cat::CursorStyle style) {
+                app.cfg.cursorStyle = style;
+                app.onCommand(CMD_DISTANCE + pct);
+                app.acts.reset();
+                app.mouse.reset();
+                for (int i = 0; i < 60; ++i) step(i < 30 ? 7 : -5);
+                bool any = false;
+                for (int i = 0; i < 300; ++i) {
+                    step(0);
+                    any |= std::string_view(app.ctrl->update(0.0, t).state).substr(0, 3) == "paw" || app.mouse.holding();
+                }
+                app.endMouseGame();
+                return any;
+            };
+            const auto mouseStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
+            check(swats(100, cat::CursorStyle::CatnipWand) && swats(100, mouseStyle) &&
+                  !swats(200, cat::CursorStyle::CatnipWand) && !swats(200, mouseStyle),
+                  "Follow distance: the cat swats only at what its paws can reach");
+            app.onCommand(CMD_DISTANCE + cat::kDistanceDefault);
+            app.onCommand(CMD_AVOID_CURSOR);
+            bool off = !app.cfg.avoidCursor;
+            app.onCommand(CMD_AVOID_CURSOR);
+            check(off && app.cfg.avoidCursor, "Menu: avoiding the resting pointer can be switched off and on");
+            app.cfg.cursorStyle = mouseStyle;
             app.textHover = app.sysCursor.isText = true;
             app.mouse.reset();
             caught = swatted = false;

@@ -480,6 +480,7 @@ public:
         bool batPointer = false;    // the pointer is a toy (wand, laser, dot)
         bool unreachable = false;   // ... that cannot be caught: the cat wonders where it went
         double away = 0.0;          // 1 = the cat shows its back
+        bool reach = true;          // the pointer is close enough to touch
     };
     enum class Command { Nothing, KeepSitting, SwatLeft, SwatRight };
 
@@ -523,7 +524,7 @@ public:
 
         if (playing()) return play(in, resting, dt);
 
-        if (held_ > 0.65 && (resting || in.state == "idle" || in.state == "walk")) return start(Act::Nuzzle);
+        if (held_ > 0.65 && in.reach && (resting || in.state == "idle" || in.state == "walk")) return start(Act::Nuzzle);
         if (in.press) return Command::Nothing;
         if (wanted_ != Act::None && in.requests && resting && still_ > 0.3) {
             running_ = wanted_;
@@ -628,7 +629,7 @@ private:
     // Two swats at a toy that has stopped moving
     Command bat(const Input& in, double dt) {
         bool ready = in.state == "idle" || in.state == "sit";
-        if (!in.batPointer) { swats_ = 0; return Command::Nothing; }
+        if (!in.batPointer || !in.reach) { swats_ = 0; return Command::Nothing; }
         if (swats_ == 0) {
             if (!ready || batCooldown_ > 0.0 || travelled_ < 160.0 || still_ < 0.55 || in.away > 0.1) return Command::Nothing;
             swats_ = 1;
