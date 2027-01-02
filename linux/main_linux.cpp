@@ -256,6 +256,7 @@ struct App {
 
     cat::RasterScratch scratch;
     LayeredSprite catWin, yarnWin, flyWin;
+    LayeredSprite yarnBack; // shows the ball while it is behind the cat, see prepareBelow()
     CursorOverlay cursor;
     cat::CatRig rig;
     std::unique_ptr<cat::CatController> ctrl;
@@ -299,7 +300,7 @@ struct App {
     int resizeKind = -1;
     bool originIsText = false, textSelecting = false;
     bool dragging = false, filePush = false, filePushGrabbed = false, resizeTug = false, resizeTugGrabbed = false;
-    bool yarnActive = false, yarnHeld = false, yarnGrabbed = false, yarnInFront = false, yarnStacked = false;
+    bool yarnActive = false, yarnHeld = false, yarnGrabbed = false, yarnInFront = false;
     double yarnReleasedMs = 0, yarnGripTime = 0;
 
     // Fading
@@ -536,7 +537,6 @@ struct App {
             double s = cfg.sizeVal / 100.0;
             yarn.beginAt(o.x, o.y, viewW, viewH, s);
             yarnActive = yarnHeld = true;
-            yarnStacked = false;
             yarnGripTime = 0.0;
             yarnGrabbed = ctrl->grab(yarn.r * 1.45 / s, yarn.r * cat::YarnBall::CE);
         } else if (o.toy == CatRoam::Toy::DropYarn && yarnHeld) {
@@ -644,9 +644,9 @@ struct App {
 
     void restack() {
         std::vector<::Window> order{cursor.sprite().window(), flyWin.window()};
-        if (yarnActive && yarnInFront) order.push_back(yarnWin.window());
+        if (yarnActive) order.push_back(yarnWin.window());
         order.push_back(catWin.window());
-        if (yarnActive && !yarnInFront) order.push_back(yarnWin.window());
+        order.push_back(yarnBack.window());
         for (auto& p : paws) if (p.active) order.push_back(p.win.window());
         XRaiseWindow(x.dpy, order[0]);
         XRestackWindows(x.dpy, order.data(), static_cast<int>(order.size()));
@@ -659,14 +659,13 @@ struct App {
         dragging = true;
         yarn.beginAt(dipX(ptr.x), dipY(ptr.y), viewW, viewH, s);
         yarnActive = yarnHeld = true;
-        yarnStacked = false;
         yarnGripTime = 0.0;
         yarnGrabbed = ctrl && ctrl->grab(yarn.r * 1.45 / s, yarn.r * cat::YarnBall::CE);
     }
 
     void dropYarnNow() {
         dragging = yarnHeld = yarnActive = yarnGrabbed = false;
-        yarnWin.hide(true);
+        hideYarn();
     }
 
     void dropYarn() { // also lets go of the ball the cat is holding
@@ -888,9 +887,16 @@ struct App {
     }
 
     void updateCatDrop(const cat::CatController::FrameOut& p, double dt) {
-        bool chasing = withPointer() && !dragging && !yarnActive && !filePush && !resizeTug;
-        double away = chasing ? catAway(p.pose.root.yaw, p.state) : 0.0;
-        catDropTarget = std::min(catDropFor(away, p.scale, cfg.followDistance / 100.0), std::max(0.0, viewH - 6.0 - p.y));
+        const double room = std::max(0.0, viewH - 6.0 - p.y);
+        if (yarnActive && yarnHeld) {
+            // The ball it pushes up the screen is behind it: let the upper half show above the ears.
+            double u = std::clamp((-std::cos(p.pose.root.yaw) - 0.6) / 0.35, 0.0, 1.0);
+            catDropTarget = std::min(u * u * (3.0 - 2.0 * u) * 56.0 * p.scale, room);
+        } else {
+            bool chasing = withPointer() && !dragging && !yarnActive && !filePush && !resizeTug;
+            double away = chasing ? catAway(p.pose.root.yaw, p.state) : 0.0;
+            catDropTarget = std::min(catDropFor(away, p.scale, cfg.followDistance / 100.0), room);
+        }
         catDrop += (catDropTarget - catDrop) * (1.0 - std::exp(-dt / 0.11));
         if (std::fabs(catDrop - catDropTarget) < 0.3) catDrop = catDropTarget;
     }
@@ -965,18 +971,32 @@ struct App {
         pawsReady = false;
     }
 
-    // GNOME ignores restack() for windows like ours: whatever appears last is on top. So the pawprint windows all
-    // appear before the cat and stay there, fully transparent while unused.
-    void preparePaws() {
-        if (pawsReady) return;
-        pawsReady = true;
-        for (auto& s : paws) {
-            if (!s.win.create(x, "CatCursor pawprint")) continue;
-            s.win.ensureSize(16, 16);
-            s.win.canvas().clear();
-            s.win.present(mon.rect.left, mon.rect.top, 0);
+    void blank(LayeredSprite& w) {
+        w.ensureSize(16, 16);
+        w.canvas().clear();
+        w.present(mon.rect.left, mon.rect.top, 0);
+    }
+
+    void hideYarn() {
+        yarnWin.hide(true);
+        if (yarnBack.visible()) blank(yarnBack);
+    }
+
+    // GNOME ignores restack() for windows like ours: whatever appears last is on top. So everything that belongs below
+    // the cat (pawprints, then the yarn ball behind it) appears before the cat and stays there, fully transparent
+    // while unused.
+    void prepareBelow() {
+        bool fresh = false;
+        if (cfg.showPawprints && !pawsReady) {
+            pawsReady = fresh = true;
+            for (auto& s : paws) if (s.win.create(x, "CatCursor pawprint")) blank(s.win);
+            yarnBack.hide();
         }
-        if (!catWin.visible()) return;
+        if (!yarnBack.visible()) {
+            blank(yarnBack);
+            fresh = true;
+        }
+        if (!fresh || !catWin.visible()) return;
         for (LayeredSprite* w : {&catWin, &yarnWin, &flyWin, &cursor.sprite()}) w->hide(); // this frame shows them again
     }
 
@@ -1170,7 +1190,7 @@ struct App {
                 c.restore();
             }
         });
-        if (cfg.showPawprints) preparePaws();
+        prepareBelow();
         catWin.present(mon.rect.left + left * scale, mon.rect.top + top * scale,
                        static_cast<uint8_t>(std::lround(std::clamp(catAlpha, 24.0, 255.0))));
 
@@ -1206,7 +1226,7 @@ struct App {
             yarn.carry(yarn.x + (tx - yarn.x) * b, yarn.z + (ty / cat::YarnBall::SE - yarn.z) * b, dt);
         } else if (now - yarnReleasedMs >= 900.0) {
             yarnActive = false;
-            yarnWin.hide(true);
+            hideYarn();
             return;
         }
         yarn.step(dt, yarnHeld);
@@ -1214,15 +1234,15 @@ struct App {
         double left = std::round(yarn.x) - half, top = std::round(groundY) - half;
         paint(yarnWin, box.yarnDip, left, top, [&](cat::Canvas2D& c) { yarn.draw(c); });
         double op = yarnHeld ? 1.0 : std::clamp((900.0 - (now - yarnReleasedMs)) / 500.0, 0.0, 1.0);
-        yarnWin.present(mon.rect.left + left * scale, mon.rect.top + top * scale,
-                        static_cast<uint8_t>(std::lround(std::clamp(op * catAlpha, 0.0, 255.0))));
-        double split = p.y + yarn.r * 0.35;
-        bool front = groundY > split + (yarnInFront ? -2.5 : 2.5);
-        if (front != yarnInFront || !yarnStacked) {
-            yarnInFront = front;
-            yarnStacked = true;
-            restack();
-        }
+        bool front = groundY > p.y + yarn.r * 0.35 + (yarnInFront ? -2.5 : 2.5);
+        yarnInFront = front;
+        const auto alpha = static_cast<uint8_t>(std::lround(std::clamp(op * catAlpha, 0.0, 255.0)));
+        const auto& ball = yarnWin.canvas();
+        const double px = mon.rect.left + left * scale, py = mon.rect.top + top * scale;
+        const bool appeared = !yarnWin.visible();
+        yarnWin.present(px, py, front ? alpha : 0);
+        yarnBack.presentPixels(ball.pixels(), ball.width(), ball.height(), px, py, front ? 0 : alpha, !front);
+        if (appeared) restack();
     }
 
     void trackFps(double now) {
@@ -1290,6 +1310,7 @@ struct App {
         if (suspended) {
             ctrl.reset();
             catWin.hide();
+            yarnBack.hide(true);
             if (!wayland || !bridge) x.selectRawInput(false);
             syncCursorVisibility();
         } else {
@@ -1667,7 +1688,7 @@ struct App {
                     onScroll(button, now);
                 }
             } else if (ev.type == Expose) {
-                for (LayeredSprite* s : {&catWin, &yarnWin, &flyWin, &cursor.sprite()}) {
+                for (LayeredSprite* s : {&catWin, &yarnWin, &yarnBack, &flyWin, &cursor.sprite()}) {
                     if (s->window() == ev.xexpose.window && ev.xexpose.count == 0) s->onExpose();
                 }
                 for (auto& p : paws) if (p.win.window() == ev.xexpose.window) p.win.onExpose();
@@ -1708,7 +1729,7 @@ struct App {
     bool init() {
         wayland = isWaylandSession();
         if (!x.open()) return false;
-        if (!catWin.create(x, "CatCursor") || !yarnWin.create(x, "CatCursor yarn") || !flyWin.create(x, "CatCursor butterfly") || !cursor.create(x)) return false;
+        if (!catWin.create(x, "CatCursor") || !yarnWin.create(x, "CatCursor yarn") || !yarnBack.create(x, "CatCursor yarn behind") || !flyWin.create(x, "CatCursor butterfly") || !cursor.create(x)) return false;
         catAlpha = catAlphaTarget = maxAlpha();
         samplePointer();
         reloadMonitors();
@@ -1806,6 +1827,7 @@ struct App {
         cursor.destroy();
         clearPaws();
         yarnWin.destroy();
+        yarnBack.destroy();
         flyWin.destroy();
         catWin.destroy();
         XSync(x.dpy, False);
@@ -2017,6 +2039,38 @@ int selfTest() {
             step(20);
             step(20);
             check(app.dragging && app.yarnActive && app.yarnWin.visible(), "Blank-area drag launches the yarn ball");
+            {
+                const double y0 = app.ptr.y;
+                bool sides[2] = {}, one = true;
+                for (int i = 0; i < 120; ++i) { // pushed down the screen, then up
+                    app.ptr.y += (i < 50 ? 4 : -4) * app.scale;
+                    step(0);
+                    const auto& c = app.ctrl->update(0.0, t);
+                    const double ballY = app.yarn.z * cat::YarnBall::SE - c.y;
+                    if (std::fabs(ballY) < 15.0) continue; // beside the cat: either will do
+                    const bool front = ballY > 0.0;
+                    sides[front] = true;
+                    one &= (app.yarnWin.alpha() > 0) == front && (app.yarnBack.alpha() > 0) == !front;
+                }
+                // At rest, a good part of the ball shows above the cat.
+                for (int i = 0; i < 60; ++i) step(0);
+                int shown = 0, all = 0;
+                auto& ball = app.yarnWin.canvas();
+                auto& cat = app.catWin.canvas();
+                const int dx = int(std::lround(app.yarnWin.x() - app.catWin.x())), dy = int(std::lround(app.yarnWin.y() - app.catWin.y()));
+                for (int y = 0; y < ball.height(); ++y) {
+                    for (int x = 0; x < ball.width(); ++x) {
+                        if ((ball.pixels()[y * ball.width() + x] >> 24) < 200) continue;
+                        ++all;
+                        const int cx = x + dx, cy = y + dy;
+                        shown += cx < 0 || cy < 0 || cx >= cat.width() || cy >= cat.height() || (cat.pixels()[cy * cat.width() + cx] >> 24) < 128;
+                    }
+                }
+                check(app.yarnBack.alpha() > 0 && shown > all * 0.35, "Yarn ball: shows above the ears of a cat that pushes it up the screen");
+                check(sides[0] && sides[1] && one, "Yarn ball: in front of a cat that faces us, behind one that faces away");
+                app.ptr.y = y0;
+                step(0);
+            }
             app.dndSincePress = true;
             step(5);
             check(!app.yarnActive && app.filePush, "File drag switches yarn ball to push pose");

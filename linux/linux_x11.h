@@ -620,6 +620,7 @@ public:
     cat::Canvas2D& canvas() { return canvas_; }
     ::Window window() const { return win_; }
     bool visible() const { return visible_; }
+    uint8_t alpha() const { return visible_ ? lastAlpha_ : 0; } // as last presented
     int width() const { return outW_; }
     double x() const { return posX_; }
     double y() const { return posY_; }
