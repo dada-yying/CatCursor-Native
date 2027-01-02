@@ -32,6 +32,9 @@ inline const ActMeta& actMeta(Act a) {
 // Poses and props. `t` is in seconds since the act started.
 class ActArt {
 public:
+    // A butterfly in the air, for the cat to hunt across the desktop
+    static void flyingButterfly(cat::Canvas2D& c, double x, double y, double t) { butterfly(c, x, y, t, 0.0, 1.0); }
+
     static cat::CatPose pose(Act a, double t, const cat::CatPose& base) {
         const double q = std::clamp(t / actMeta(a).seconds, 0.0, 1.0);
         cat::CatPose p = base;
@@ -493,6 +496,9 @@ public:
     void request(Act a) { wanted_ = a; wantedFor_ = 0.0; }
     Act wanted() const { return wanted_; }
 
+    // Whatever the paws were up to with the pointer is over.
+    void letGo() { swats_ = 0; wonder_ = false; travelled_ = 0.0; }
+
     void reset() {
         act_ = wanted_ = Act::None;
         weight_ = sat_ = slept_ = held_ = still_ = travelled_ = t_ = 0.0;
@@ -531,7 +537,7 @@ public:
             wanted_ = Act::None;
             return start(running_);
         }
-        if (!in.idle) { swats_ = 0; return Command::Nothing; }
+        if (!in.idle || wanted_ != Act::None) { swats_ = 0; return Command::Nothing; }
         if (Command c = in.quiet ? Command::Nothing : bat(in, dt); c != Command::Nothing) return c;
         if (wonder_ && sat_ > 0.1) { wonder_ = false; return start(Act::Puzzled); }
         // The controller lies down a moment after it sat down. While the user has only just stopped, the cat stays up

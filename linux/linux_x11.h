@@ -317,6 +317,41 @@ public:
         return mon.contains(rx + wa.width * 0.5, ry + wa.height * 0.5);
     }
 
+    // Visible application windows, bottom to top, as the user sees them: with the title bar, without soft shadows.
+    std::vector<std::pair<uint32_t, Rect>> windows() const {
+        std::vector<std::pair<uint32_t, Rect>> out;
+        std::vector<long> desk = longProperty(root, atom("_NET_CURRENT_DESKTOP"), XA_CARDINAL);
+        for (long id : longProperty(root, atom("_NET_CLIENT_LIST_STACKING"), XA_WINDOW)) {
+            ::Window w = static_cast<::Window>(id);
+            std::vector<long> on = longProperty(w, atom("_NET_WM_DESKTOP"), XA_CARDINAL);
+            if (!desk.empty() && !on.empty() && on[0] != desk[0] && (on[0] & 0xFFFFFFFFL) != 0xFFFFFFFFL) continue;
+            std::vector<long> type = longProperty(w, atom("_NET_WM_WINDOW_TYPE"), XA_ATOM);
+            if (!type.empty() && static_cast<Atom>(type[0]) != atom("_NET_WM_WINDOW_TYPE_NORMAL") &&
+                static_cast<Atom>(type[0]) != atom("_NET_WM_WINDOW_TYPE_DIALOG")) continue;
+            Rect r;
+            if (windowRect(w, r)) out.emplace_back(static_cast<uint32_t>(w), r);
+        }
+        return out;
+    }
+
+    bool windowRect(::Window w, Rect& r) const {
+        for (long a : longProperty(w, atom("_NET_WM_STATE"), XA_ATOM)) if (static_cast<Atom>(a) == atom("_NET_WM_STATE_HIDDEN")) return false;
+        XWindowAttributes wa{};
+        if (!XGetWindowAttributes(dpy, w, &wa) || wa.map_state != IsViewable) return false;
+        int rx = 0, ry = 0;
+        ::Window c = 0;
+        if (!XTranslateCoordinates(dpy, w, root, 0, 0, &rx, &ry, &c)) return false;
+        r = {double(rx), double(ry), double(rx + wa.width), double(ry + wa.height)};
+        double sign = -1.0; // client-side shadows lie inside the window, title bars of the window manager outside
+        std::vector<long> e = longProperty(w, atom("_GTK_FRAME_EXTENTS"), XA_CARDINAL);
+        if (e.size() < 4) { e = longProperty(w, atom("_NET_FRAME_EXTENTS"), XA_CARDINAL); sign = 1.0; }
+        if (e.size() >= 4) {
+            r.left -= sign * e[0]; r.right += sign * e[1];
+            r.top -= sign * e[2]; r.bottom += sign * e[3];
+        }
+        return true;
+    }
+
     void invalidateCursor() { cursorDirty_ = true; }
 
     // For cursors that arrive as a picture only (w * h alpha bytes).
