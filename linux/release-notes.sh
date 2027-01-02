@@ -8,5 +8,6 @@ notes="$(awk -v h="## $version" '{ sub(/\r$/, "") } /^## /{ on = ($0 == h); next
 printf '%s\n\n' "$notes" | sed '/./,$!d'
 cat <<EOF
 安装：\`sudo apt install ./catcursor_${version}_amd64.deb\`（Ubuntu 22.04 及以上）
-Wayland 会话下安装或更新后，请注销并重新登录一次。
+已安装 1.4.0 或更高版本：在小猫菜单里点「设置 → 检查并安装更新」即可。
+首次安装且使用 Wayland 会话时，请注销并重新登录一次；之后更新不用注销。
 EOF

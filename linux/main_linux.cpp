@@ -14,6 +14,7 @@
 #include "linux_bus.h"
 #include "linux_png.h"
 #include "linux_x11.h"
+#include "updater.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -56,7 +57,10 @@ std::string envStr(const char* k) {
 std::string selfExe() {
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? std::string("catcursor") : p.string();
+    std::string s = ec ? std::string("catcursor") : p.string();
+    static const std::string gone = " (deleted)"; // the file was replaced by an update
+    if (s.size() > gone.size() && s.compare(s.size() - gone.size(), gone.size(), gone) == 0) s.resize(s.size() - gone.size());
+    return s;
 }
 
 std::string configHome() {
@@ -132,10 +136,6 @@ void spawnDetached(const std::vector<std::string>& args) {
     }
     if (pid > 0) waitpid(pid, nullptr, 0);
 }
-
-// The Linux version is released separately from the Windows / macOS app (see src/app_version.h for theirs).
-constexpr const char* kLinuxRepoUrl = "https://github.com/dada-yying/CatCursor-Native";
-constexpr const char* kLinuxReleasesUrl = "https://github.com/dada-yying/CatCursor-Native/releases/latest";
 
 enum class YarnMode : int { Always = 0, HideOnFileDrag = 1, Disabled = 2 };
 enum class LangMode : int { Auto = 0, Zh = 1, En = 2 };
@@ -321,10 +321,16 @@ struct App {
     int fpsFrames = 0;
     bool lowPower = false, throttled = false;
 
-    // Update check (one short-lived curl child, only on request)
+    // Update (a child process, only on request)
     int updateFd = -1;
     pid_t updatePid = -1;
-    std::string updateOut;
+    std::string updateOut, updateTag;
+
+    // Our own file, to notice when a package manager replaces it
+    struct stat exeStat{};
+    bool haveExeStat = false;
+    double exeChangedMs = 0, nextExeCheckMs = 0;
+    bool restart = false;
 
     bool en() const { return cfg.langMode == LangMode::En || (cfg.langMode == LangMode::Auto && !isSystemChinese()); }
     std::string tr(const char* zh, const char* e) const { return en() ? e : zh; }
@@ -1113,6 +1119,15 @@ struct App {
 
     // ---- Menu ----
 
+    MenuItem updateItem() const {
+        MenuItem m{CMD_CHECK_UPDATES, tr("检查并安装更新", "Check for and Install Updates") + " (v" + cat::kAppVersion + ")", true, -1, false, {}};
+        if (updateFd >= 0) {
+            m.label = updateTag.empty() ? tr("正在检查更新…", "Checking for Updates…") : tr("正在更新到 ", "Updating to ") + updateTag + "…";
+            m.enabled = false;
+        }
+        return m;
+    }
+
     MenuItem buildMenu() const {
         auto radio = [](std::string l, int id, bool on) { return MenuItem{id, std::move(l), true, on ? 1 : 0, true, {}}; };
         auto check = [](std::string l, int id, bool on) { return MenuItem{id, std::move(l), true, on ? 1 : 0, false, {}}; };
@@ -1197,7 +1212,7 @@ struct App {
                 header(tr("语言 / Language", "Language / 语言")),
                 lang(tr("跟随系统", "Auto (System)"), LangMode::Auto), lang("简体中文", LangMode::Zh), lang("English", LangMode::En),
                 sep,
-                plain(tr("检查更新", "Check for Updates") + " (v" + cat::kAppVersion + ")", CMD_CHECK_UPDATES),
+                updateItem(),
                 plain(tr("项目主页 (GitHub)", "GitHub Repository"), CMD_OPEN_REPO)}),
             sep,
             plain(userPaused ? tr("恢复猫猫", "Resume Cat") : tr("暂停猫猫", "Pause Cat"), CMD_TOGGLE),
@@ -1210,7 +1225,7 @@ struct App {
         auto in = [&](int base, int span) { return id >= base && id < base + span; };
         if (id == CMD_EXIT) { closing = true; return; }
         if (id == CMD_TOGGLE) { userPaused = !userPaused; syncActiveState(); return; }
-        if (id == CMD_CHECK_UPDATES) { startUpdateCheck(); return; }
+        if (id == CMD_CHECK_UPDATES) { startUpdate(); return; }
         if (id == CMD_OPEN_REPO) { spawnDetached({"xdg-open", kLinuxRepoUrl}); return; }
         if (in(CMD_ACT + 1, static_cast<int>(Act::Count) - 1)) { acts.request(static_cast<Act>(id - CMD_ACT)); wake(nowMs()); return; }
         if (id == CMD_AUTOSTART) { setAutoStart(!isAutoStartEnabled()); bus.menuChanged(); return; }
@@ -1257,46 +1272,99 @@ struct App {
         }
     }
 
-    // ---- Update check: reads the redirect target of releases/latest, nothing else is sent ----
+    // ---- Update: see updater.h ----
 
-    void startUpdateCheck() {
+    void startUpdate() {
         if (updateFd >= 0) return;
         int p[2];
         if (pipe2(p, O_CLOEXEC) != 0) return;
+        std::string exe = selfExe();
         updatePid = fork();
         if (updatePid == 0) {
             sigset_t none;
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, nullptr);
             dup2(p[1], STDOUT_FILENO);
-            execlp("curl", "curl", "-sS", "-o", "/dev/null", "-m", "8", "-A", "CatCursor-Updater/1.0",
-                   "-w", "%{redirect_url}", kLinuxReleasesUrl, static_cast<char*>(nullptr));
-            _exit(127);
+            execl(exe.c_str(), exe.c_str(), "--update", static_cast<char*>(nullptr));
+            _exit(1);
         }
         ::close(p[1]);
         if (updatePid < 0) { ::close(p[0]); return; }
         updateFd = p[0];
         updateOut.clear();
+        updateTag.clear();
+        bus.menuChanged();
     }
 
-    void readUpdateCheck() {
+    void readUpdate() {
         char buf[1024];
         ssize_t n = read(updateFd, buf, sizeof(buf));
-        if (n > 0) { updateOut.append(buf, static_cast<size_t>(n)); return; }
+        if (n > 0) {
+            updateOut.append(buf, static_cast<size_t>(n));
+            for (size_t e; (e = updateOut.find('\n')) != std::string::npos; updateOut.erase(0, e + 1)) onUpdateStage(updateOut.substr(0, e));
+            return;
+        }
         ::close(updateFd);
         updateFd = -1;
-        waitpid(updatePid, nullptr, 0);
-        std::string tag = cat::extractTagFromReleaseUrl(updateOut);
+        int st = 0;
+        waitpid(updatePid, &st, 0);
+        bus.menuChanged();
+        onUpdateDone(WIFEXITED(st) ? static_cast<UpdateResult>(WEXITSTATUS(st)) : UpdateResult::Failed);
+    }
+
+    void onUpdateStage(const std::string& line) {
+        if (line.rfind("found ", 0) != 0) return;
+        updateTag = line.substr(6);
+        bus.menuChanged();
+        if (Updater::kindOf(selfExe(), envStr("HOME")) != Updater::Kind::Other) {
+            bus.notify(tr("正在下载 ", "Downloading ") + updateTag,
+                       tr("安装完成后小猫会自动重启。如果弹出密码框，那是系统在确认安装。",
+                          "The cat restarts by itself when it is installed. Your system may ask for your password."));
+        }
+    }
+
+    void onUpdateDone(UpdateResult r) {
         std::string cur = std::string("v") + cat::kAppVersion;
-        if (tag.empty()) {
-            bus.notify(tr("暂时无法连接到 GitHub", "Could Not Reach GitHub"),
-                       tr("已尝试在浏览器中打开发布页。", "Opening the releases page in your browser instead."));
-            spawnDetached({"xdg-open", kLinuxReleasesUrl});
-        } else if (cat::compareSemVer(cat::kAppVersion, tag) < 0) {
-            bus.notify(tr("发现新版本 ", "New version available: ") + tag, tr("当前版本 ", "Current version: ") + cur);
-            spawnDetached({"xdg-open", updateOut});
-        } else {
-            bus.notify(tr("当前已是最新版本", "You're Up to Date"), "CatCursor " + cur);
+        switch (r) {
+            case UpdateResult::Installed:
+                restart = closing = true;
+                break;
+            case UpdateResult::UpToDate:
+                bus.notify(tr("当前已是最新版本", "You're Up to Date"), "CatCursor " + cur);
+                break;
+            case UpdateResult::Cancelled:
+                bus.notify(tr("已取消更新", "Update Cancelled"), tr("当前版本 ", "Current version: ") + cur);
+                break;
+            case UpdateResult::Offline:
+                bus.notify(tr("暂时无法连接到 GitHub", "Could Not Reach GitHub"), tr("请检查网络后再试。", "Check your connection and try again."));
+                break;
+            case UpdateResult::Manual:
+                bus.notify(tr("发现新版本 ", "New version available: ") + updateTag,
+                           tr("这份程序不是用安装包装的，请在打开的页面中下载。", "This copy was not installed from a package. Download it from the page that opens."));
+                spawnDetached({"xdg-open", kLinuxReleasesUrl});
+                break;
+            default:
+                bus.notify(tr("更新没有成功", "The Update Did Not Succeed"),
+                           tr("小猫仍是原来的版本。可以在打开的页面中手动下载。", "You still have the old version. You can download the new one from the page that opens."));
+                spawnDetached({"xdg-open", kLinuxReleasesUrl});
+        }
+    }
+
+    // A package manager may also replace us from a terminal. Start the new version once the files are at rest.
+    void watchOwnFile(double now) {
+        if (updateFd >= 0 || now < nextExeCheckMs) return;
+        nextExeCheckMs = now + 2000.0;
+        struct stat st{};
+        if (stat(selfExe().c_str(), &st) != 0) return; // being replaced, or uninstalled
+        bool same = haveExeStat && st.st_ino == exeStat.st_ino && st.st_mtime == exeStat.st_mtime && st.st_size == exeStat.st_size;
+        if (!haveExeStat) {
+            haveExeStat = true;
+            exeStat = st;
+        } else if (!same) {
+            exeStat = st;
+            exeChangedMs = now;
+        } else if (exeChangedMs > 0.0 && now - exeChangedMs >= 3000.0) {
+            restart = closing = true;
         }
     }
 
@@ -1402,6 +1470,7 @@ struct App {
 
     void slowTick(double now) { // twice a second
         nextSlowMs = now + 500.0;
+        watchOwnFile(now);
         x.refreshCompositor();
         if (!bridge) samplePointer();
         reloadMonitors();
@@ -1444,9 +1513,14 @@ struct App {
         };
         bus.onBridgeAvailable = [this](bool ok) { onBridgeAvailable(ok); };
         bus.startTray();
+        if (std::string from = envStr("CATCURSOR_UPDATED_FROM"); !from.empty()) {
+            unsetenv("CATCURSOR_UPDATED_FROM");
+            if (from != cat::kAppVersion) bus.notify(tr("小猫已更新到 v", "CatCursor Was Updated to v") + cat::kAppVersion, tr("原来是 v", "It was v") + from);
+        }
         if (!wayland) return;
         bus.startBridge();
         bool known = bus.enableBridgeExtension();
+        bus.refreshBridge();
         bus.setBridgeMode(2, false); // probe; onBridgeAvailable() pushes the real mode
         if (known) bridgeDeadlineMs = nowMs() + 5000.0;
         if (!known) {
@@ -1487,7 +1561,7 @@ struct App {
             }
             drainX();
             bus.dispatch();
-            if (updateFd >= 0 && (fds[3].revents & (POLLIN | POLLHUP))) readUpdateCheck();
+            if (updateFd >= 0 && (fds[3].revents & (POLLIN | POLLHUP))) readUpdate();
             if (closing) break;
 
             now = nowMs();
@@ -1687,6 +1761,15 @@ int selfTest() {
     }
     check(cat::compareSemVer("1.1.4", "v1.1.5") == -1 &&
           cat::extractTagFromReleaseUrl("https://github.com/a/b/releases/tag/v1.2.0") == "v1.2.0", "Update tag parsing");
+
+    const std::string hash(64, 'a'), sums = std::string(64, 'b') + "  other.deb\n" + hash + "  catcursor_1.4.0_amd64.deb\n";
+    check(Updater::validTag("v1.4.0") && Updater::validTag("v1.12.10") && !Updater::validTag("1.4.0") && !Updater::validTag("v1.4") &&
+          !Updater::validTag("v1..40") && !Updater::validTag("v1.4.0;x") && !Updater::validTag("v1.4/../0"), "Update: release names");
+    check(Updater::checksumFor(sums, "catcursor_1.4.0_amd64.deb") == hash && Updater::checksumFor(sums, "missing.deb").empty() &&
+          Updater::checksumFor("abc  x.deb\n", "x.deb").empty(), "Update: checksum file");
+    check(Updater::kindOf("/usr/bin/catcursor", "/home/u") == Updater::Kind::Package &&
+          Updater::kindOf("/home/u/.local/bin/catcursor", "/home/u") == Updater::Kind::Home &&
+          Updater::kindOf("/home/u/src/catcursor", "/home/u") == Updater::Kind::Other, "Update: how this copy was installed");
 
     if (envStr("DISPLAY").empty()) {
         std::printf("[SKIP] X11 window tests (no DISPLAY)\n");
@@ -2054,6 +2137,7 @@ int usage() {
                 "  catcursor                      start (tray icon in the top bar)\n"
                 "  catcursor --toggle             pause / resume the running cat\n"
                 "  catcursor --quit               quit the running cat and restore the cursor\n"
+                "  catcursor --update             download and install the latest release\n"
                 "  catcursor --self-test          run automated checks\n"
                 "  catcursor --bench [seconds]    measure frame time and memory\n"
                 "  catcursor --render-samples DIR export pose images\n"
@@ -2075,6 +2159,7 @@ int main(int argc, char** argv) {
     if (cmd == "--bench") return bench(std::clamp(arg.empty() ? 4 : std::atoi(arg.c_str()), 1, 60));
     if (cmd == "--render-samples" && !arg.empty()) return renderSamples(arg);
     if (cmd == "--render-icon" && !arg.empty()) return renderIcon(arg, argc > 3 ? std::clamp(std::atoi(argv[3]), 16, 1024) : 256);
+    if (cmd == "--update") return static_cast<int>(Updater(selfExe()).run());
     if (cmd == "--toggle") return signalRunning(SIGUSR1);
     if (cmd == "--quit" || cmd == "--restore") return signalRunning(SIGTERM);
     if (!cmd.empty()) { usage(); return 2; }
@@ -2093,5 +2178,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "catcursor: cannot open an X11 / XWayland display with a 32-bit visual\n");
         return 1;
     }
-    return app.run();
+    int rc = app.run();
+    if (app.restart) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        signal(SIGPIPE, SIG_DFL);
+        setenv("CATCURSOR_UPDATED_FROM", cat::kAppVersion, 1);
+        std::string exe = selfExe();
+        execl(exe.c_str(), exe.c_str(), static_cast<char*>(nullptr)); // the lock file closes with this program
+        std::perror("catcursor: restart");
+        return 1;
+    }
+    return rc;
 }

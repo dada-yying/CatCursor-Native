@@ -16,7 +16,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   [[ -x "$BIN" ]] && "$BIN" --quit 2>/dev/null || true
   gnome-extensions disable "$UUID" 2>/dev/null || true
   rm -f "$BIN" "$DESKTOP" "$ICON" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/catcursor.desktop"
-  rm -f "$EXT/extension.js" "$EXT/metadata.json"
+  rm -f "$EXT/extension.js" "$EXT/metadata.json" "$EXT/current" "$EXT"/bridge-*.js
   rmdir "$EXT" 2>/dev/null || true
   echo "CatCursor removed."
   exit 0
@@ -24,12 +24,13 @@ fi
 
 install -Dm755 "$HERE/catcursor" "$BIN"
 install -Dm644 "$HERE/catcursor.png" "$ICON"
-install -Dm644 "$HERE/$UUID/extension.js" "$EXT/extension.js"
-install -Dm644 "$HERE/$UUID/metadata.json" "$EXT/metadata.json"
+KNOWN="$([[ -e "$EXT/metadata.json" ]] && echo yes || true)"
+rm -f "$EXT"/bridge-*.js
+install -Dm644 -t "$EXT" "$HERE/$UUID"/*
 mkdir -p "$(dirname "$DESKTOP")"
 sed "s|^Exec=.*|Exec=\"$BIN\"|" "$HERE/catcursor.desktop" > "$DESKTOP"
 
 echo "Installed. Start CatCursor from the app grid, or run: $BIN"
-if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
+if [[ "${XDG_SESSION_TYPE:-}" == "wayland" && -z "$KNOWN" ]]; then
   echo "Wayland session: log out and back in once so GNOME can load the CatCursor extension."
 fi

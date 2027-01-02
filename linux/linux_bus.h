@@ -181,6 +181,13 @@ public:
         return r >= 0 && okFlag;
     }
 
+    // The files of the extension may be newer than what GNOME Shell loaded at login: have it look again.
+    void refreshBridge() {
+        if (!bus_) return;
+        sd_bus_call_method_async(bus_, nullptr, "org.gnome.Shell", "/io/github/nemotutu/CatCursor/Loader",
+                                 "io.github.nemotutu.CatCursor.Loader", "Refresh", nullptr, nullptr, "");
+    }
+
     void notify(const std::string& title, const std::string& body) {
         if (!bus_) return;
         sd_bus_call_method_async(bus_, nullptr, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
