@@ -17,6 +17,17 @@ enum class PawSide {
     Both = 2
 };
 
+enum class FollowSetting { Speed, Distance };
+inline constexpr int kDistanceMin = 50;
+inline constexpr int kDistanceDefault = 100;
+inline constexpr int kDistanceMax = 300;
+inline constexpr int kDistanceStep = 5;
+inline constexpr double kBaseDistance = CatClips::REACH_Z + 1.8;
+
+inline int normalizeDistance(int pct) {
+    return (pct >= kDistanceMin && pct <= kDistanceMax && pct % kDistanceStep == 0) ? pct : kDistanceDefault;
+}
+
 // Follow speed encoding (100% backward-compatible with legacy 0/1/2 settings):
 // - 50..300: continuous speed multiplier percentage (50 = 0.5x, 100 = 1.0x default, 200 = 2.0x, 300 = 3.0x)
 // - kFollowSpeedClassic (2): classic v1.0.0 instant-leash follow mode
@@ -24,6 +35,14 @@ inline constexpr int kFollowSpeedMinPct  = 50;
 inline constexpr int kFollowSpeedDefault = 100;
 inline constexpr int kFollowSpeedMaxPct  = 300;
 inline constexpr int kFollowSpeedClassic = 2;
+
+inline int snapFollowSlider(FollowSetting setting, double value) {
+    bool distance = (setting == FollowSetting::Distance);
+    int step = distance ? kDistanceStep : 10;
+    return std::clamp(static_cast<int>(std::lround(value / step)) * step,
+                      distance ? kDistanceMin : kFollowSpeedMinPct,
+                      distance ? kDistanceMax : kFollowSpeedMaxPct);
+}
 
 inline int normalizeFollowSpeed(int raw) {
     if (raw == 0) return kFollowSpeedDefault; // legacy Standard
@@ -69,9 +88,11 @@ public:
         const char* state = "idle";
     };
 
-    CatController(double initX = 0, double initY = 0, double initScale = 1.0, bool reducedMotion = false)
+    CatController(double initX = 0, double initY = 0, double initScale = 1.0, bool reducedMotion = false,
+                  int distancePct = kDistanceDefault)
         : GA_(initScale), kA_(reducedMotion) {
         initFacts();
+        setFollowDistance(distancePct);
         RA_.x = initX;
         RA_.y = initY;
         Sq_ = {initX, initY};
@@ -113,6 +134,7 @@ public:
         PA_ = newW > 0 ? newW : 1e30;
         Uq_ = newH > 0 ? newH : 1e30;
 
+        if (Z_.arcDuration > 0.0) Z_ = {};
         t_.x = mapWorldX(t_.x); t_.z = mapWorldZ(t_.z);
         C_.x = mapWorldX(C_.x); C_.z = mapWorldZ(C_.z);
         MV_  = mapWorldX(MV_);  M_   = mapWorldZ(M_);
@@ -182,6 +204,11 @@ public:
         double dist = std::hypot(x - RA_.x, y - RA_.y);
         double dtMs = RA_.hasT ? (nowMs - RA_.t) : 1e9;
         if (dtMs < 0.0) nowMs = RA_.t;
+        if (dist > 0.0) {
+            lastMotionMs_ = avoidCursor_ ? nowMs : 0.0;
+            // Cancel early avoidance turn immediately when pointer moves again.
+            if (Z_.active && Z_.arcDuration > 0.0) Z_ = {};
+        }
         bool jumped = (dist > TUNE_JUMP_PX && (dtMs > 70.0 || !RA_.seen));
         RA_.x = x; RA_.y = y; RA_.t = nowMs; RA_.hasT = true; RA_.seen = true;
         if (jumped) {
@@ -203,6 +230,24 @@ public:
         bA_.d += clamp(S, -600.0, 600.0);
         bA_.dir = (S >= 0.0) ? 1.0 : -1.0;
         bA_.until = std::max(bA_.until, std::min(nowMs, lV_ + 100.0) + TUNE_ROLL_QUIET * 1000.0);
+    }
+
+    void setAvoidCursor(bool enabled) {
+        if (enabled == avoidCursor_) return;
+        avoidCursor_ = enabled;
+        lastMotionMs_ = 0.0;
+        if (!enabled && Z_.arcDuration > 0.0) Z_ = {};
+    }
+
+    void setFollowDistance(int pct) {
+        double distance = kBaseDistance * (normalizeDistance(pct) / 100.0);
+        if (distance == oA_) return;
+        // Movement and parking share this radius; paw IK keeps its original reach.
+        if (Z_.arcDuration > 0.0) Z_ = {};
+        oA_ = distance;
+        insideScale_ = kBaseDistance / distance;
+        XA_ = 0.0;
+        if (isRestClip(pA_.name)) wakeUp(true);
     }
 
     void setFollowSpeed(int speedVal) {
@@ -671,10 +716,24 @@ public:
         }
 
         bool wallPending = (funAnims_ && !kA_ && wallEdge_ != 0 && !wallStretchedThisVisit_ && lV_ >= nextWallStretchMs_);
-        bool MA = (pA_.name == ClipId::Idle && !mA_.active && !j_.active && !w_.active && eV_ == 0.0 && nA_ == ClipId::Idle && !zA_.has_value());
-        if (MA && !Z_.active && !isTrick(pA_.name) && !wallPending && XA_ > (uA ? 0.2 : 0.5)) {
+        bool canTurn = (pA_.name == ClipId::Idle && !mA_.active && !j_.active &&
+                        eV_ == 0.0 && !zA_.has_value());
+        bool MA = canTurn && !w_.active && nA_ == ClipId::Idle;
+        const bool stopped = avoidCursor_ && lastMotionMs_ > 0.0 &&
+            (lV_ - lastMotionMs_ >= kStopConfirmMs) && aA.x == C_.x && aA.z == C_.z;
+        // Predict only during a grounded approach to a stationary pointer.
+        double brakeTime = 0.0;
+        bool earlyTurn = canTurn && stopped && !Z_.active && !wallPending &&
+            !uA && !IA_.active && !tq_.active && !hasQueuedDashPress_ &&
+            (!w_.active || oA_ > kBaseDistance) &&
+            planCursorBrake(N, O, dt, brakeTime);
+        if (canTurn && !Z_.active && !wallPending &&
+            (earlyTurn || (MA && XA_ > (uA ? 0.2 : 0.5)))) {
             double CA = pickRestYaw();
-            if (std::fabs(CatPose::wrap(CA - q_)) > 0.25) Z_ = {true, CA, 95.0 / oA_};
+            if (std::fabs(CatPose::wrap(CA - q_)) > 0.25) {
+                Z_ = {true, CA, 95.0 / oA_};
+                if (earlyTurn) beginCursorTurn(N, O, brakeTime);
+            }
         }
         if (MA && !Z_.active && tq_.active && tq_.t < 0.5 && std::cos(q_) < 0.45) {
             Z_ = {true, pickRestYaw(), 330.0 / oA_};
@@ -1248,6 +1307,8 @@ public:
 
 private:
     static constexpr double TUNE_JUMP_PX = 150.0;
+    static constexpr double kStopConfirmMs = 20.0;
+    static constexpr double kMaxBrakeTime = 0.10;
     static constexpr double TUNE_WALK_ON = 20.0;
     static constexpr double TUNE_WALK_OFF = 9.0;
     static constexpr double TUNE_RUN_ON = 185.0;
@@ -1533,7 +1594,6 @@ private:
         buildGait(ClipId::Walk, gaitWalk_);
         buildGait(ClipId::Run, gaitRun_);
 
-        oA_ = CatClips::REACH_Z + 1.8;
         hitAt_ = CatClips::PAW_HIT;
         double sp0 = clips.eval(ClipId::Loading, 0.0).spinner.phase;
         double sp1 = clips.eval(ClipId::Loading, 0.02).spinner.phase;
@@ -1683,20 +1743,122 @@ private:
         return bestU;
     }
 
+    // Sweep the stationary pointer against two ellipses projected from the last pose
+    // (lightweight approach check, zero per-pixel reads).
+    bool planCursorBrake(double x, double z, double dt, double& brakeTime) const {
+        const double dx = x - t_.x, dz = z - t_.z;
+        if (!hasLastOut_ || dx * dx + dz * dz <= oA_ * oA_ ||
+            dx * l_.x + (dz * DV) * (l_.z * DV) <= 0.0) return false;
+
+        const double lookAhead = 0.5 * kMaxBrakeTime + dt;
+        const double vx = l_.x, vy = l_.z * DV;
+        const double arrow = 10.0 / GA_; // Tip to shaft in model units
+        const double pad = kBaseDistance + arrow;
+        if (std::fabs(dx) > pad * 2.0 + std::fabs(vx) * lookAhead ||
+            std::fabs(dz * DV) > pad * 3.0 + std::fabs(vy) * lookAhead) return false;
+
+        // Do not turn for a collision beyond the end of the chase.
+        const double room = std::hypot(dx, dz) - oA_;
+        if (room <= 0.0) return false;
+        const double horizon = std::min(lookAhead, room / std::hypot(vx, l_.z));
+
+        const auto& pose = lastOut_.pose;
+        const double sn = std::sin(pose.root.yaw), cs = std::cos(pose.root.yaw);
+        auto project = [&](const auto& joint) -> Vec2 {
+            return {pose.root.x + joint.x * cs + joint.z * sn,
+                    (pose.root.z - joint.x * sn + joint.z * cs) * DV -
+                    (pose.root.y + joint.y) * CatRig::CE};
+        };
+        double enter = horizon + 1.0;
+        auto sweep = [&](Vec2 center, double rx, double ry) {
+            const double margin = CatRig::headHalfWidth() + 0.5 * arrow;
+            rx += margin;
+            ry += margin;
+            const double px = (dx + 2.0 / GA_ - center.x) / rx;
+            const double py = (dz * DV + 4.5 / GA_ - center.z) / ry;
+            const double ux = vx / rx, uy = vy / ry;
+            const double c = px * px + py * py - 1.0;
+            if (c <= 0.0) { enter = 0.0; return; }
+            const double b = px * ux + py * uy;
+            if (b <= 0.0) return;
+            const double disc = b * b - (ux * ux + uy * uy) * c;
+            if (disc >= 0.0) enter = std::min(enter, c / (b + std::sqrt(disc)));
+        };
+        const Vec2 chest = project(pose.chest), hip = project(pose.pelvis);
+        const Vec2 head = project(pose.head);
+        constexpr double radius = CatRig::headHalfWidth();
+        sweep({mix(chest.x, head.x, CatRig::headPull()), mix(chest.z, head.z, CatRig::headPull())},
+              radius, 2.0 * radius); // Include ears and upward lift when stopping
+        sweep({(chest.x + hip.x) * 0.5, (chest.z + hip.z) * 0.5},
+              radius + 0.5 * std::fabs(chest.x - hip.x), radius + 0.5 * std::fabs(chest.z - hip.z));
+        if (enter > horizon) return false;
+
+        brakeTime = std::min(kMaxBrakeTime, 2.0 * enter);
+        return true;
+    }
+
+    void beginCursorTurn(double x, double z, double brakeTime) {
+        lastMotionMs_ = 0.0;
+        w_.active = false;
+        Z_.arcDuration = std::fabs(CatPose::wrap(Z_.to - q_)) / Z_.w;
+        Z_.from = {x - t_.x, z - t_.z};
+        Z_.end = {oA_ * std::sin(Z_.to), oA_ * std::cos(Z_.to)};
+        Z_.brakeTime = std::min(brakeTime, Z_.arcDuration);
+        Z_.entrySpeed = std::hypot(l_.x, l_.z);
+        Z_.drift = {0.5 * Z_.brakeTime * l_.x, 0.5 * Z_.brakeTime * l_.z};
+        double approach = Z_.from.x - Z_.drift.x;
+        Z_.outside = (approach * Z_.end.x > 0.0) && (std::fabs(approach) > std::fabs(Z_.end.x));
+        Z_.crossAbove = (oA_ > kBaseDistance) && (approach * Z_.end.x < 0.0) &&
+            (std::fabs(approach) > kBaseDistance) &&
+            ((Z_.drift.z - Z_.from.z) * DV < 2.0 * kBaseDistance);
+    }
+
+    Vec2 cursorTurnOffset(double dt, double& limit) {
+        Z_.elapsed += dt;
+        const double progress = Z_.elapsed / Z_.arcDuration;
+        const double turned = 1.0 - std::fabs(CatPose::wrap(Z_.to - q_)) / (Z_.w * Z_.arcDuration);
+        double b = 0.0;
+        const double previous = Z_.elapsed - dt;
+        if (Z_.brakeTime > 0.0 && previous < Z_.brakeTime) {
+            b = std::max(0.0, 1.0 - Z_.elapsed / Z_.brakeTime);
+            const double before = 1.0 - previous / Z_.brakeTime;
+            const double weight = 0.5 * (before + b) * std::min(1.0, (Z_.brakeTime - previous) / dt);
+            limit += std::max(0.0, Z_.entrySpeed - limit) * weight;
+        }
+        double dx = Z_.from.x - Z_.drift.x * (1.0 - b * b);
+        double dz = Z_.from.z - Z_.drift.z * (1.0 - b * b);
+        const double clear = ss(0.0, 0.4, progress);
+        const double settle = ss(0.25, 1.0, turned);
+        const double side = (Z_.crossAbove || Z_.outside) ? settle : clear;
+        const double depth = Z_.crossAbove ? clear : settle;
+        const double bend = Z_.crossAbove ? (CatRig::headHalfWidth() / DV * depth * (1.0 - side)) : 0.0;
+        const double join = ss(0.5, 0.9, turned);
+        return {mix(mix(dx, Z_.end.x, side), oA_ * std::sin(q_), join),
+                mix(mix(dz, Z_.end.z, depth) + bend, oA_ * std::cos(q_), join)};
+    }
+
+    // Map pointer vector to the base radius for steering responsiveness while keeping user-selected parking distance.
+    double steeringScale(double distance) const {
+        if (oA_ == kBaseDistance) return 1.0;
+        return (distance <= oA_) ? insideScale_ : (distance - oA_ + kBaseDistance) / distance;
+    }
+
     void stepMove(double dt, Vec2 target, Vec2 vel) {
         double S = target.x - t_.x, U = target.z - t_.z;
         double m = std::hypot(S, U); if (m < 1e-6) m = 1e-6;
         double D = std::hypot(vel.x, vel.z * FQ);
-        if (!P_ && L_ > 7.0 && D > 110.0 && eV_ == 0.0 && !Z_.active && m < 1.25 * oA_) P_ = true;
-        if (P_ && (D < 70.0 || eV_ > 0.0 || m > 1.35 * oA_ || S * vel.x + U * vel.z > 0.3 * oA_ * std::hypot(vel.x, vel.z))) P_ = false;
+        const double gap = m - oA_;
+        const double scale = steeringScale(m);
+        if (!P_ && L_ > 7.0 && D > 110.0 && eV_ == 0.0 && !Z_.active && gap < 0.25 * kBaseDistance) P_ = true;
+        if (P_ && (D < 70.0 || eV_ > 0.0 || gap > 0.35 * kBaseDistance || (S * vel.x + U * vel.z) * scale > 0.3 * kBaseDistance * std::hypot(vel.x, vel.z))) P_ = false;
         double u = mix(0.045, 0.115, ss(150.0, 420.0, D)) * (1.0 - eV_);
         double k = vel.x * u, f = vel.z * u;
-        double v = std::hypot(k, f), BA = 1.6 * oA_;
+        double v = std::hypot(k, f), BA = 1.6 * kBaseDistance;
         if (v > BA) { k *= BA / v; f *= BA / v; }
-        double uA = S + k, AA = U + f;
+        double uA = S * scale + k, AA = U * scale + f;
         if (Z_.active) g_ = CatPose::wrap(g_ + clamp(CatPose::wrap(Z_.to - g_), -Z_.w * dt, Z_.w * dt));
         else if (P_) g_ = std::atan2(vel.x, vel.z);
-        else if (eV_ < 0.3 && std::hypot(uA, AA) > mix(0.45, 0.2, ss(150.0, 420.0, D)) * oA_) g_ = std::atan2(uA, AA);
+        else if (eV_ < 0.3 && std::hypot(uA, AA) > mix(0.45, 0.2, ss(150.0, 420.0, D)) * kBaseDistance) g_ = std::atan2(uA, AA);
 
         double N = CatPose::wrap(g_ - q_);
         if (std::fabs(N) > 2.6 && r_ == 0.0) r_ = (std::sin(q_) > 0.0) ? -1.0 : 1.0;
@@ -1711,13 +1873,21 @@ private:
 
         double aA = t_.x, MA = t_.z;
         if (Z_.active) {
-            double x = target.x - oA_ * std::sin(q_) - t_.x;
-            double gA = target.z - oA_ * std::cos(q_) - t_.z;
+            double x = 0.0, gA = 0.0;
+            double limit = 700.0;
+            if (Z_.arcDuration > 0.0) {
+                const Vec2 offset = cursorTurnOffset(dt, limit);
+                x = S - offset.x;
+                gA = U - offset.z;
+            } else {
+                x = target.x - oA_ * std::sin(q_) - t_.x;
+                gA = target.z - oA_ * std::cos(q_) - t_.z;
+            }
             double d = std::hypot(x, gA); if (d < 1e-9) d = 1.0;
-            double TA = std::min(1.0, 700.0 * dt / d);
+            double TA = std::min(1.0, limit * dt / d);
             t_.x += x * TA; t_.z += gA * TA;
-        } else if (m > oA_) {
-            double x = m - oA_, gA;
+        } else if (gap > 0.0) {
+            double x = gap, gA;
             if (w_.active) {
                 if (isClassicFollow()) {
                     w_.max = std::max(w_.max, x / 0.35);
@@ -1753,15 +1923,23 @@ private:
             S = target.x - t_.x; U = target.z - t_.z;
             m = std::hypot(S, U); if (m < 1e-6) m = 1e-6;
             double x = std::sin(q_), gA = std::cos(q_);
-            double TA = (m < 0.45 * oA_) ? 1.0 : ss(-0.1, 0.7, (S * x + U * gA) / m);
+            const double adjust = steeringScale(m);
+            double TA = (m * adjust < 0.45 * kBaseDistance) ? 1.0 : ss(-0.1, 0.7, (S * x + U * gA) / m);
             double NA = S - oA_ * x, Cq = U - oA_ * gA;
             double K = std::hypot(NA, Cq);
-            double denom = std::hypot(NA, Cq * FQ); if (denom < 1e-9) denom = 1.0;
-            double sA = 200.0 * (K / denom) * TA * (1.0 - 0.92 * ss(260.0, 700.0, D)) * (m < oA_ + 0.5 ? 1.0 : 0.4) * (P_ ? 0.15 : 1.0);
+            const double ex = S * adjust - kBaseDistance * x;
+            const double ez = U * adjust - kBaseDistance * gA;
+            const double correction = (oA_ == kBaseDistance) ? K : std::hypot(ex, ez);
+            double denom = std::hypot(ex, ez * FQ); if (denom < 1e-9) denom = 1.0;
+            double sA = 200.0 * (correction / denom) * TA * (1.0 - 0.92 * ss(260.0, 700.0, D)) * (m < oA_ + 0.5 ? 1.0 : 0.4) * (P_ ? 0.15 : 1.0);
             double dA = ss(4.0, 13.0, L_) * (1.0 - ss(95.0, 125.0, D));
             double proj = vel.x * x + vel.z * gA;
-            double KA = (1.0 - 0.85 * dA * ss(4.0, 25.0, -proj)) * std::min(K * (1.0 - std::exp(-dt / 0.06)), sA * dt);
-            if (K > 1e-6) { t_.x += NA / K * KA; t_.z += Cq / K * KA; }
+            double KA = (1.0 - 0.85 * dA * ss(4.0, 25.0, -proj)) * std::min(correction * (1.0 - std::exp(-dt / 0.06)), sA * dt);
+            if (K > 1e-6) {
+                KA = std::min(K, KA);
+                t_.x += NA / K * KA;
+                t_.z += Cq / K * KA;
+            }
             if (proj < -4.0) {
                 L_ = std::min(60.0, L_ - proj * dt * std::hypot(x, gA * FQ));
                 double Dq = vel.x * gA - vel.z * x;
@@ -2020,11 +2198,11 @@ private:
             bool isPaw = ((pawMask >> idx) & 1) != 0;
             if (mA_.active && !j_.active && isPaw) {
                 double Dq = std::cos(q_), bq = std::sin(q_), QV = mA_.g;
-                double hV = C_.x - (t_.x + oA_ * bq), Yq = C_.z - (t_.z + oA_ * Dq);
+                double hV = C_.x - (t_.x + kBaseDistance * bq), Yq = C_.z - (t_.z + kBaseDistance * Dq);
                 double CA = std::hypot(hV, Yq);
                 if (CA > 26.0) { hV *= 26.0 / CA; Yq *= 26.0 / CA; }
-                mA_.x = t_.x + oA_ * bq + hV;
-                mA_.z = t_.z + oA_ * Dq + Yq;
+                mA_.x = t_.x + kBaseDistance * bq + hV;
+                mA_.z = t_.z + kBaseDistance * Dq + Yq;
                 K += hV * QV; sA += Yq * QV;
                 pose.chest.x += (hV * Dq - Yq * bq) * 0.15 * QV;
                 pose.chest.z += (hV * bq + Yq * Dq) * 0.15 * QV;
@@ -2058,7 +2236,9 @@ private:
     }
 
     // Facts computed at construction
-    double sitAt_ = 0.0, riseAt_ = 0.35, oA_ = 41.8, hitAt_ = 0.4, spinRate_ = 1.0, spin0_ = 0.0;
+    bool avoidCursor_ = true;
+    double lastMotionMs_ = 0.0;
+    double sitAt_ = 0.0, riseAt_ = 0.35, oA_ = kBaseDistance, hitAt_ = 0.4, spinRate_ = 1.0, spin0_ = 0.0;
     GaitFact gaitWalk_, gaitRun_;
     int blendMap_[CatPose::BLEND_FIELDS]{};
     bool blendIsAngle_[CatPose::BLEND_FIELDS]{};
@@ -2085,10 +2265,17 @@ private:
     double q_ = HA, V_ = 0.0, r_ = 0.0, g_ = HA;
     struct { bool active = false; double v = 0, max = 0; } w_;
     int followSpeed_ = kFollowSpeedDefault;
+    double insideScale_ = 1.0;
     double chaseV_ = 720.0;
     double L_ = 0.0, EA_ = 0.0;
     bool P_ = false;
-    struct { bool active = false; double to = 0, w = 0; } Z_;
+    struct {
+        bool active = false;
+        double to = 0, w = 0, arcDuration = 0;
+        double elapsed = 0, brakeTime = 0, entrySpeed = 0;
+        Vec2 from{}, end{}, drift{};
+        bool outside = false, crossAbove = false;
+    } Z_;
     struct { bool active = false; double px = 0, py = 0, x = 0, z = 0; } IA_;
     std::optional<ClipId> zA_;
 

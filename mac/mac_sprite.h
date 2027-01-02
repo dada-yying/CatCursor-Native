@@ -83,7 +83,10 @@ public:
         layer_ = layer;
         colorSpace_ = copyDisplayColorSpace(panel);
         visible_ = false;
+        hasFrame_ = false;
+        lastFrame_ = {};
         lastAlpha_ = 255;
+        lastPresentedImg_ = nullptr;
         return true;
     }
 
@@ -156,6 +159,7 @@ public:
         releaseSurface();
         if (panel_) {
             [panel_ orderOut:nil];
+            panel_.contentView = nil;
             [panel_ close];
             panel_ = nil;
             layer_ = nil;
@@ -165,6 +169,10 @@ public:
             colorSpace_ = nullptr;
         }
         visible_ = false;
+        hasFrame_ = false;
+        lastFrame_ = {};
+        lastAlpha_ = 255;
+        lastPresentedImg_ = nullptr;
     }
 
     void show() {

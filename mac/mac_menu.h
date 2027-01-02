@@ -4,6 +4,7 @@
 
 #include "../src/app_version.h"
 #include "../src/canvas2d.h"
+#include "../src/cat_controller.h"
 #include "../src/hotkey.h"
 #include "mac_hotkey.h"
 
@@ -47,11 +48,13 @@ enum TrayCmd : NSInteger {
     CMD_OPACITY_RESET     = 1050,
     CMD_FOLLOW_RESET      = 1051,
     CMD_FOLLOW_CLASSIC    = 1053,
+    CMD_DISTANCE_RESET    = 1054,
     CMD_CHECK_UPDATES     = 1055,
     CMD_OPEN_REPO         = 1056,
     CMD_HOTKEY_TOGGLE     = 1057,
     CMD_HOTKEY_EDIT       = 1058,
     CMD_HOTKEY_RESET      = 1059,
+    CMD_AVOID_CURSOR      = 1060,
     CMD_TOGGLE            = 1020,
     CMD_EXIT              = 1021,
 };
@@ -63,11 +66,13 @@ struct TrayMenuState {
     int cursorStyle = 0;       // 0=CatnipWand, 1=Native, 3=LaserDot, 4=Dot
     int yarnMode = 1;          // 0=Always, 1=HideOnFileDrag, 2=Disabled
     int followSpeed = 100;     // 50..300 (0.5x..3.0x continuous) or 2=Classic (v1.0.0)
+    int followDistance = 100;  // 50..300 (0.50x..3.00x continuous, step 0.05x)
     int fpsCap = 0;            // 0=Auto, 60, 30
     int langMode = 0;          // 0=Auto, 1=Zh, 2=En
     bool isEnglish = false;
     bool autoPauseFs = true;
     bool funAnims = true;
+    bool avoidCursor = true;
     bool showPawPads = true;
     bool showPawprints = false;
     bool textFade = true;
@@ -89,13 +94,14 @@ struct TrayMenuState {
 @property (nonatomic, assign) std::function<catmac::TrayMenuState()>* stateGetter;
 @property (nonatomic, assign) std::function<void(NSInteger)>* onCommand;
 @property (nonatomic, assign) std::function<void(int, bool)>* onOpacityChanged;
-@property (nonatomic, assign) std::function<void(int, bool)>* onFollowSpeedChanged;
+@property (nonatomic, assign) std::function<void(cat::FollowSetting, int, bool)>* onFollowChanged;
 @property (nonatomic, assign) std::function<void(bool)>* onMenuVisibility;
 @property (nonatomic, weak) NSTextField* opacityValueLabel;
 @property (nonatomic, weak) NSTextField* followSpeedValueLabel;
+@property (nonatomic, weak) NSTextField* followDistanceValueLabel;
 - (void)onMenuItemClicked:(id)sender;
 - (void)onOpacitySliderChanged:(id)sender;
-- (void)onFollowSpeedSliderChanged:(id)sender;
+- (void)onFollowSliderChanged:(id)sender;
 @end
 
 @implementation CatTrayMenuDelegate
@@ -227,38 +233,51 @@ static NSMenuItem* makeSubmenu(NSString* title, NSArray<NSMenuItem*>* children) 
 
     // Group 2: Two clean grouped 2-level submenus (1:1 parity with Windows compact layout)
     {
-        bool isClassic = (st.followSpeed == 2);
-        int curSpd = isClassic ? 300 : std::clamp(st.followSpeed, 50, 300);
-        NSView* spdBox = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 214, 32)];
+        bool isClassic = (st.followSpeed == cat::kFollowSpeedClassic);
+        auto makeFollowSlider = [&](bool distance, int rawPct) {
+            int pct = distance
+                ? std::clamp(rawPct, cat::kDistanceMin, cat::kDistanceMax)
+                : (isClassic ? cat::kFollowSpeedMaxPct : std::clamp(rawPct, cat::kFollowSpeedMinPct, cat::kFollowSpeedMaxPct));
+            NSView* box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 214, 32)];
 
-        NSSlider* spdSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(14, 7, 138, 18)];
-        spdSlider.minValue = 50.0;
-        spdSlider.maxValue = 300.0;
-        spdSlider.doubleValue = static_cast<double>(curSpd);
-        spdSlider.continuous = YES;
-        spdSlider.controlSize = NSControlSizeSmall;
-        spdSlider.target = self;
-        spdSlider.action = @selector(onFollowSpeedSliderChanged:);
-        [spdBox addSubview:spdSlider];
+            NSSlider* slider = [[NSSlider alloc] initWithFrame:NSMakeRect(14, 7, 138, 18)];
+            slider.tag = distance ? 1 : 0;
+            slider.minValue = distance ? cat::kDistanceMin : cat::kFollowSpeedMinPct;
+            slider.maxValue = distance ? cat::kDistanceMax : cat::kFollowSpeedMaxPct;
+            slider.doubleValue = static_cast<double>(pct);
+            slider.continuous = YES;
+            slider.controlSize = NSControlSizeSmall;
+            slider.target = self;
+            slider.action = @selector(onFollowSliderChanged:);
+            [box addSubview:slider];
 
-        NSString* spdTxt = isClassic ? (en ? @"Classic" : @"经典")
-                                     : [NSString stringWithFormat:@"%.1f×", curSpd / 100.0];
-        NSTextField* spdLabel = [NSTextField labelWithString:spdTxt];
-        spdLabel.frame = NSMakeRect(154, 7, 48, 18);
-        spdLabel.alignment = NSTextAlignmentRight;
-        spdLabel.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightMedium];
-        spdLabel.textColor = [NSColor labelColor];
-        [spdBox addSubview:spdLabel];
-        self.followSpeedValueLabel = spdLabel;
+            NSString* text = (!distance && isClassic)
+                ? (en ? @"Classic" : @"经典")
+                : [NSString stringWithFormat:(distance ? @"%.2f×" : @"%.1f×"), pct / 100.0];
+            NSTextField* label = [NSTextField labelWithString:text];
+            label.frame = NSMakeRect(154, 7, 48, 18);
+            label.alignment = NSTextAlignmentRight;
+            label.font = [NSFont monospacedDigitSystemFontOfSize:12.0 weight:NSFontWeightMedium];
+            label.textColor = [NSColor labelColor];
+            [box addSubview:label];
+            if (distance) self.followDistanceValueLabel = label;
+            else self.followSpeedValueLabel = label;
 
-        NSMenuItem* spdSliderItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
-        spdSliderItem.view = spdBox;
+            NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+            item.view = box;
+            return item;
+        };
 
         [menu addItem:makeSubmenu(en ? @"Behavior & Follow" : @"互动与跟随", @[
             makeSectionHeader(en ? @"Follow Speed" : @"跟随指针速度"),
-            spdSliderItem,
-            makeItem(en ? @"Reset to 1.0×"     : @"恢复默认 (1.0×)",   catmac::CMD_FOLLOW_RESET,   self, st.followSpeed == 100),
-            makeItem(en ? @"Classic"           : @"经典跟手",          catmac::CMD_FOLLOW_CLASSIC, self, isClassic),
+            makeFollowSlider(false, st.followSpeed),
+            makeItem(en ? @"Reset to 1.0×"        : @"恢复默认 (1.0×)",   catmac::CMD_FOLLOW_RESET,   self, st.followSpeed == cat::kFollowSpeedDefault),
+            makeItem(en ? @"Classic"              : @"经典跟手",          catmac::CMD_FOLLOW_CLASSIC, self, isClassic),
+            [NSMenuItem separatorItem],
+            makeSectionHeader(en ? @"Follow Distance" : @"跟随指针距离"),
+            makeFollowSlider(true, st.followDistance),
+            makeItem(en ? @"Reset to 1.00×"       : @"恢复默认 (1.00×)",  catmac::CMD_DISTANCE_RESET, self, st.followDistance == cat::kDistanceDefault),
+            makeItem(en ? @"Avoid Cursor at Rest" : @"静止防遮挡",        catmac::CMD_AVOID_CURSOR,   self, st.avoidCursor),
             [NSMenuItem separatorItem],
             makeSectionHeader(en ? @"Drag Yarn Ball" : @"拖动毛线球"),
             makeItem(en ? @"Hide on File Drag"    : @"拖动文件时隐藏", catmac::CMD_YARN_HIDE_FILE, self, st.yarnMode == 1),
@@ -355,16 +374,19 @@ static NSMenuItem* makeSubmenu(NSString* title, NSArray<NSMenuItem*>* children) 
     }
 }
 
-- (void)onFollowSpeedSliderChanged:(id)sender {
+- (void)onFollowSliderChanged:(id)sender {
     NSSlider* slider = (NSSlider*)sender;
-    int spd = std::clamp(static_cast<int>(std::lround(slider.doubleValue / 10.0)) * 10, 50, 300);
-    if (self.followSpeedValueLabel) {
-        self.followSpeedValueLabel.stringValue = [NSString stringWithFormat:@"%.1f×", spd / 100.0];
+    bool distance = (slider.tag == 1);
+    auto setting = distance ? cat::FollowSetting::Distance : cat::FollowSetting::Speed;
+    int pct = cat::snapFollowSlider(setting, slider.doubleValue);
+    NSTextField* label = distance ? self.followDistanceValueLabel : self.followSpeedValueLabel;
+    if (label) {
+        label.stringValue = [NSString stringWithFormat:(distance ? @"%.2f×" : @"%.1f×"), pct / 100.0];
     }
     NSEvent* ev = [NSApp currentEvent];
     bool isFinal = (!ev || ev.type == NSEventTypeLeftMouseUp || ev.type == NSEventTypeOtherMouseUp);
-    if (self.onFollowSpeedChanged && *self.onFollowSpeedChanged) {
-        (*self.onFollowSpeedChanged)(spd, isFinal);
+    if (self.onFollowChanged && *self.onFollowChanged) {
+        (*self.onFollowChanged)(setting, pct, isFinal);
     }
 }
 
@@ -381,12 +403,12 @@ public:
     void create(std::function<TrayMenuState()> getter,
                 std::function<void(NSInteger)> onCmd,
                 std::function<void(int, bool)> onOpacity,
-                std::function<void(int, bool)> onFollowSpeed,
+                std::function<void(cat::FollowSetting, int, bool)> onFollow,
                 std::function<void(bool)> onVis) {
         stateGetter_ = std::move(getter);
         onCommand_ = std::move(onCmd);
         onOpacityChanged_ = std::move(onOpacity);
-        onFollowSpeedChanged_ = std::move(onFollowSpeed);
+        onFollowChanged_ = std::move(onFollow);
         onVisibility_ = std::move(onVis);
 
         statusItem_ = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -400,7 +422,7 @@ public:
         delegate_.stateGetter = &stateGetter_;
         delegate_.onCommand = &onCommand_;
         delegate_.onOpacityChanged = &onOpacityChanged_;
-        delegate_.onFollowSpeedChanged = &onFollowSpeedChanged_;
+        delegate_.onFollowChanged = &onFollowChanged_;
         delegate_.onMenuVisibility = &onVisibility_;
 
         menu_ = [[NSMenu alloc] initWithTitle:@"CatCursor"];
@@ -498,7 +520,7 @@ private:
     std::function<TrayMenuState()> stateGetter_;
     std::function<void(NSInteger)> onCommand_;
     std::function<void(int, bool)> onOpacityChanged_;
-    std::function<void(int, bool)> onFollowSpeedChanged_;
+    std::function<void(cat::FollowSetting, int, bool)> onFollowChanged_;
     std::function<void(bool)> onVisibility_;
 };
 

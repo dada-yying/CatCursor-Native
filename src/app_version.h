@@ -5,7 +5,7 @@
 namespace cat {
 
 #ifndef CATCURSOR_VERSION_STR
-#define CATCURSOR_VERSION_STR "1.1.7"
+#define CATCURSOR_VERSION_STR "1.1.8"
 #endif
 
 inline constexpr const char* kAppVersion = CATCURSOR_VERSION_STR;
