@@ -1062,10 +1062,11 @@ struct App {
 
     void syncActiveState() {
         bool want = userPaused || (cfg.autoPauseFullscreen && autoPaused);
+        bool changed = want != suspended;
+        suspended = want; // before the menu is rebuilt: it depends on this
         bus.setToolTip(statusLine());
         bus.menuChanged();
-        if (want == suspended) return;
-        suspended = want;
+        if (!changed) return;
         resetDrag();
         dropYarnNow();
         clearPaws();
@@ -1979,6 +1980,18 @@ int selfTest() {
             for (int i = 0; i < 300; ++i) { step(0); swung |= app.wQx != 0; }
             check(swung && !app.wandSettling(), "Wand: the feather swings when it is swatted, then comes to rest");
             app.cfg.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
+            app.bus.menuProvider = [&app] { return app.buildMenu(); };
+            auto fishEnabled = [&app] { const MenuItem* m = app.bus.menuEntry(CMD_ACT + static_cast<int>(Act::Fish)); return m && m->enabled; };
+            app.onCommand(CMD_TOGGLE);
+            bool greyed = !fishEnabled();
+            app.onCommand(CMD_TOGGLE);
+            bool back = fishEnabled();
+            app.autoPaused = true;
+            app.syncActiveState();
+            greyed &= !fishEnabled();
+            app.autoPaused = false;
+            app.syncActiveState();
+            check(greyed && back && fishEnabled(), "Menu: play entries are off while paused and back on afterwards");
             app.shutdown();
             check(!app.cursorHidden, "Native cursor restored on shutdown");
         }
