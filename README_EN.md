@@ -22,7 +22,7 @@ Open **CatCursor** from the app grid or run `catcursor`. A cat icon appears in t
 **On Wayland (the Ubuntu default), log out and back in once after the first install** so GNOME loads the bundled extension.
 
 - **Without root access**: unpack `CatCursor-Linux-amd64.tar.gz` and run `./install.sh` from it; `./install.sh --uninstall` removes it.
-- **Updating**: quit CatCursor from its menu, then install the new `.deb` with the same command. On Wayland, log out and back in once afterwards.
+- **Updating**: choose **Settings → Check for and Install Updates** in the menu. It downloads and verifies the latest version, your system asks for your password, and the cat restarts by itself; no need to log out. Installing the new `.deb` with the same command works too. Versions up to 1.3.x do not have this yet and need one manual update.
 - **Uninstalling**: `sudo apt remove catcursor`
 
 ## Supported desktops
@@ -84,7 +84,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
   - Frame Rate Cap: Auto (up to 120 Hz) / 60 FPS / 30 FPS
   - Auto-Pause in Fullscreen, Playful Animations, Pink Paw Pads, Walking Pawprints, Auto-Fade on Text Select, Launch at Login
   - Language: Auto / 简体中文 / English
-  - Check for Updates: contacts this repository's Releases only when clicked
+  - Check for and Install Updates: contacts this repository's Releases only when clicked
   - GitHub Repository: opens this repository in the browser
 
 Settings live in `~/.config/catcursor/preferences.txt`; an existing `preferences.txt` beside the binary takes precedence.
@@ -100,7 +100,7 @@ CATCURSOR_SCALE=1.5 catcursor   # force a scale
 
 ## Troubleshooting
 
-- **The cat does not follow the mouse on Wayland**: you have not logged out since installing or updating. Log out and back in, then start CatCursor again.
+- **The cat does not follow the mouse on Wayland**: you have not logged out since installing it for the first time. Log out and back in, then start CatCursor again.
 - **It does not follow the mouse on Ubuntu 22.04**: GNOME 42 cannot load the bundled extension. Choose "Ubuntu on Xorg" on the login screen.
 - **The cat does not fade over text**: make sure Settings → Auto-Fade on Text Select is ticked.
 - **Can I lose the system cursor?** If the app exits or crashes, the X server / GNOME extension restores it automatically.

@@ -32,6 +32,16 @@ strip "$BIN"
 
 "$BIN" --render-icon "$BUILD_DIR/catcursor.png" 256
 
+# The running GNOME session can only load a changed bridge under a new name (see extension.js).
+EXT="$BUILD_DIR/extension/$UUID"
+SRC="linux/gnome-extension/$UUID"
+BRIDGE="bridge-$(sha256sum "$SRC/bridge.js" | cut -c1-12).js"
+rm -rf "$BUILD_DIR/extension"
+install -Dm644 -t "$EXT" "$SRC/metadata.json" "$SRC/extension.js"
+install -m644 "$SRC/bridge.js" "$EXT/$BRIDGE"
+echo "$BRIDGE" > "$EXT/current"
+chmod 644 "$EXT/current"
+
 if command -v dpkg-deb >/dev/null; then
   echo "==> Packaging .deb..."
   ROOT="$BUILD_DIR/deb"
@@ -39,9 +49,8 @@ if command -v dpkg-deb >/dev/null; then
   install -Dm755 "$BIN" "$ROOT/usr/bin/catcursor"
   install -Dm644 linux/catcursor.desktop "$ROOT/usr/share/applications/catcursor.desktop"
   install -Dm644 "$BUILD_DIR/catcursor.png" "$ROOT/usr/share/icons/hicolor/256x256/apps/catcursor.png"
-  for f in metadata.json extension.js; do
-    install -Dm644 "linux/gnome-extension/$UUID/$f" "$ROOT/usr/share/gnome-shell/extensions/$UUID/$f"
-  done
+  mkdir -p "$ROOT/usr/share/gnome-shell/extensions"
+  cp -r "$EXT" "$ROOT/usr/share/gnome-shell/extensions/$UUID"
   install -Dm644 LICENSE "$ROOT/usr/share/doc/catcursor/copyright"
   # Require exactly the glibc the binary was linked against (build on the oldest Ubuntu you want to support).
   GLIBC="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
@@ -54,7 +63,7 @@ Priority: optional
 Architecture: $ARCH
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
 Depends: libc6 (>= $GLIBC), libsystemd0, libx11-6, libxcomposite1, libxcursor1, libxfixes3, libxi6, libxrandr2
-Recommends: curl, gnome-shell-extension-appindicator | plasma-workspace, xwayland
+Recommends: curl | wget, pkexec | policykit-1, gnome-shell-extension-appindicator | plasma-workspace, xwayland
 Maintainer: CatCursor contributors <noreply@github.com>
 Homepage: https://github.com/dada-yying/CatCursor-Native
 Description: ultra-lightweight native desktop cat that chases your cursor
@@ -70,7 +79,7 @@ PORT="$BUILD_DIR/CatCursor-Linux"
 rm -rf "$PORT"
 mkdir -p "$PORT"
 cp "$BIN" linux/catcursor.desktop linux/install.sh "$BUILD_DIR/catcursor.png" LICENSE "$PORT/"
-cp -r "linux/gnome-extension/$UUID" "$PORT/"
+cp -r "$EXT" "$PORT/"
 chmod +x "$PORT/install.sh"
 tar -C "$BUILD_DIR" --owner=0 --group=0 -czf "$DIST_DIR/CatCursor-Linux-${ARCH}.tar.gz" CatCursor-Linux
 

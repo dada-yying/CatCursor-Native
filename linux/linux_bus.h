@@ -142,10 +142,13 @@ public:
         if (bus_) sd_bus_emit_signal(bus_, kItemPath, kItemIface, "NewToolTip", "");
     }
 
+    // The entry as the tray last got it, or nullptr
+    const MenuItem* menuEntry(int id) const { return find(root_, id); }
+
     // Tell the host that check marks / labels changed.
     void menuChanged() {
-        if (!bus_ || !menuProvider) return;
         rebuildMenu();
+        if (!bus_ || !menuProvider) return;
         sd_bus_emit_signal(bus_, kMenuPath, kMenuIface, "LayoutUpdated", "ui", ++revision_, 0);
     }
 
@@ -176,6 +179,13 @@ public:
         sd_bus_message_unref(m);
         sd_bus_error_free(&err);
         return r >= 0 && okFlag;
+    }
+
+    // The files of the extension may be newer than what GNOME Shell loaded at login: have it look again.
+    void refreshBridge() {
+        if (!bus_) return;
+        sd_bus_call_method_async(bus_, nullptr, "org.gnome.Shell", "/io/github/nemotutu/CatCursor/Loader",
+                                 "io.github.nemotutu.CatCursor.Loader", "Refresh", nullptr, nullptr, "");
     }
 
     void notify(const std::string& title, const std::string& body) {
@@ -262,7 +272,8 @@ private:
             for (char ch : it.label) { esc += ch; if (ch == '_') esc += ch; }
             r = sd_bus_message_append(m, "{sv}", "label", "s", esc.c_str());
         }
-        if (!it.enabled) r = sd_bus_message_append(m, "{sv}", "enabled", "b", 0);
+        // Always sent, although "true" is the default: the GNOME tray keeps the old value of whatever is left out.
+        if (it.id != 0) r = sd_bus_message_append(m, "{sv}", "enabled", "b", int(it.enabled));
         if (it.check >= 0) {
             r = sd_bus_message_append(m, "{sv}", "toggle-type", "s", it.radio ? "radio" : "checkmark");
             r = sd_bus_message_append(m, "{sv}", "toggle-state", "i", it.check);

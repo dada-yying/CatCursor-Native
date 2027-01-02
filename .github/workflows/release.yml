@@ -94,9 +94,11 @@ jobs:
         run: |
           ls -lh release-assets
           ./linux/release-notes.sh "$VERSION" > notes.md
+          (cd release-assets && sha256sum *.deb *.tar.gz > SHA256SUMS) # checked by the built-in updater
           gh release create "v$VERSION" \
             release-assets/*.deb \
             release-assets/*.tar.gz \
+            release-assets/SHA256SUMS \
             --target "$GITHUB_SHA" \
             --title "v$VERSION" \
             --notes-file notes.md
