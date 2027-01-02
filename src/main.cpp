@@ -79,11 +79,13 @@ constexpr UINT IDM_LANG_EN           = 1047;
 constexpr UINT IDM_OPACITY_RESET     = 1050;
 constexpr UINT IDM_FOLLOW_RESET      = 1051;
 constexpr UINT IDM_FOLLOW_CLASSIC    = 1053;
+constexpr UINT IDM_DISTANCE_RESET    = 1054;
 constexpr UINT IDM_CHECK_UPDATES     = 1055;
 constexpr UINT IDM_OPEN_REPO         = 1056;
 constexpr UINT IDM_HOTKEY_TOGGLE     = 1057;
 constexpr UINT IDM_HOTKEY_EDIT       = 1058;
 constexpr UINT IDM_HOTKEY_RESET      = 1059;
+constexpr UINT IDM_AVOID_CURSOR      = 1060;
 constexpr UINT IDM_TOGGLE            = 1020;
 constexpr UINT IDM_EXIT              = 1021;
 constexpr int  kPauseHotkeyId        = 1;
@@ -343,6 +345,7 @@ public:
     ~LayeredSprite() { destroy(); }
 
     bool create(HINSTANCE hInst, const wchar_t* className) {
+        visible_ = false;
         DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         hwnd_ = CreateWindowExW(ex, className, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, hInst, nullptr);
         return hwnd_ != nullptr;
@@ -387,6 +390,7 @@ public:
     void destroy() {
         releaseSurface();
         if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
+        visible_ = false;
     }
 
     void show() {
@@ -996,6 +1000,8 @@ struct App {
     int opacityPct = 100; // 20..100 continuous global opacity ceiling
     int fpsCap = 0;   // 0 = auto (up to monitor Hz, adaptive 30Hz calm), 60, 30
     int followSpeed = cat::kFollowSpeedDefault; // 50..300 (0.5x..3.0x continuous) or 2=Classic (v1.0.0)
+    int followDistance = cat::kDistanceDefault; // 50..300 (0.50x..3.00x continuous, step 0.05x)
+    bool avoidCursor = true;                    // default ON: curve aside before covering a stationary cursor
     std::atomic<bool> updateCheckRunning{false};
     cat::CursorStyle cursorStyle = cat::CursorStyle::CatnipWand;
     YarnMode yarnMode = YarnMode::HideOnFileDrag;
@@ -1207,6 +1213,12 @@ struct App {
             pauseHotkeyEnabled = false;
             pauseHotkey = cat::kDefaultPauseHotkey;
         }
+        int fd = cat::kDistanceDefault;
+        if (f >> fd) followDistance = cat::normalizeDistance(fd);
+        else followDistance = cat::kDistanceDefault;
+        int ac = 1;
+        if (f >> ac && (ac == 0 || ac == 1)) avoidCursor = (ac != 0);
+        else avoidCursor = true;
         catAlpha = catAlphaTarget = 255.0 * (opacityPct / 100.0);
         return true;
     }
@@ -1225,7 +1237,9 @@ struct App {
             std::to_string(static_cast<int>(followSpeed)) + "\n" +
             (showPawprints ? "1\n" : "0\n") +
             (showPawPads ? "1\n" : "0\n") +
-            std::to_string(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, false)) + "\n";
+            std::to_string(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, false)) + "\n" +
+            std::to_string(followDistance) + "\n" +
+            (avoidCursor ? "1\n" : "0\n");
 
         // Atomic write via sibling .tmp + FlushFileBuffers + MoveFileExW so AV locks / full disk never corrupt prefs.
         std::wstring tempPath = path + L".tmp";
@@ -1298,6 +1312,11 @@ struct App {
             pauseHotkeyEnabled = false;
             pauseHotkey = cat::kDefaultPauseHotkey;
         }
+        if (readDword(L"FollowDistance", v) && v <= static_cast<DWORD>(cat::kDistanceMax)) {
+            followDistance = cat::normalizeDistance(static_cast<int>(v));
+            anyLoaded = true;
+        }
+        if (readDword(L"AvoidCursor", v) && v <= 1) { avoidCursor = (v != 0); anyLoaded = true; }
         catAlpha = catAlphaTarget = 255.0 * (opacityPct / 100.0);
         RegCloseKey(key);
         return anyLoaded;
@@ -1333,6 +1352,8 @@ struct App {
         writeDword(L"ShowPawprints", showPawprints ? 1u : 0u);
         writeDword(L"ShowPawPads", showPawPads ? 1u : 0u);
         writeDword(L"PauseHotkey", static_cast<DWORD>(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, false)));
+        writeDword(L"FollowDistance", static_cast<DWORD>(followDistance));
+        writeDword(L"AvoidCursor", avoidCursor ? 1u : 0u);
         RegCloseKey(key);
         return ok;
     }
@@ -1658,7 +1679,7 @@ struct App {
             IDM_OPACITY_RESET,
             IDM_CUR_CATNIP, IDM_CUR_LASER_DOT, IDM_CUR_DOT, IDM_CUR_NATIVE,
             IDM_YARN_HIDE_FILE, IDM_YARN_ALWAYS, IDM_YARN_OFF,
-            IDM_FOLLOW_RESET, IDM_FOLLOW_CLASSIC,
+            IDM_FOLLOW_RESET, IDM_FOLLOW_CLASSIC, IDM_DISTANCE_RESET, IDM_AVOID_CURSOR,
             IDM_HOTKEY_TOGGLE, IDM_HOTKEY_EDIT, IDM_HOTKEY_RESET,
             IDM_FPS_AUTO, IDM_FPS_60, IDM_FPS_30,
             IDM_LANG_AUTO, IDM_LANG_ZH, IDM_LANG_EN,
@@ -1677,6 +1698,8 @@ struct App {
         st.cursorStyle = static_cast<int>(cursorStyle);
         st.yarnMode = static_cast<int>(yarnMode);
         st.followSpeed = static_cast<int>(followSpeed);
+        st.followDistance = followDistance;
+        st.avoidCursor = avoidCursor;
         st.fpsCap = fpsCap;
         st.langMode = static_cast<int>(langMode);
         st.isEnglish = useEnglish();
@@ -1715,6 +1738,16 @@ struct App {
             case IDM_FOLLOW_CLASSIC:
                 followSpeed = (cmdId == IDM_FOLLOW_CLASSIC) ? cat::kFollowSpeedClassic : cat::kFollowSpeedDefault;
                 if (ctrl) ctrl->setFollowSpeed(followSpeed);
+                savePrefs();
+                break;
+            case IDM_DISTANCE_RESET:
+                followDistance = cat::kDistanceDefault;
+                if (ctrl) ctrl->setFollowDistance(followDistance);
+                savePrefs();
+                break;
+            case IDM_AVOID_CURSOR:
+                avoidCursor = !avoidCursor;
+                if (ctrl) ctrl->setAvoidCursor(avoidCursor);
                 savePrefs();
                 break;
             case IDM_FPS_AUTO:    fpsCap = 0;    savePrefs(); break;
@@ -2084,9 +2117,14 @@ struct App {
                     armNextTimer(now);
                 }
             },
-            [this](int spd, bool saveNow) {
-                followSpeed = cat::normalizeFollowSpeed(spd);
-                if (ctrl) ctrl->setFollowSpeed(followSpeed);
+            [this](cat::FollowSetting setting, int pct, bool saveNow) {
+                if (setting == cat::FollowSetting::Distance) {
+                    followDistance = cat::normalizeDistance(pct);
+                    if (ctrl) ctrl->setFollowDistance(followDistance);
+                } else {
+                    followSpeed = cat::normalizeFollowSpeed(pct);
+                    if (ctrl) ctrl->setFollowSpeed(followSpeed);
+                }
                 if (saveNow) savePrefs();
             });
     }
@@ -2192,7 +2230,8 @@ struct App {
 
     void ensureController(double dipX, double dipY, double now) {
         if (!ctrl) {
-            ctrl = std::make_unique<cat::CatController>(dipX, dipY, sizeVal / 100.0, false);
+            ctrl = std::make_unique<cat::CatController>(dipX, dipY, sizeVal / 100.0, false, followDistance);
+            ctrl->setAvoidCursor(avoidCursor);
             ctrl->setBounds(viewW, viewH);
             ctrl->setFollowSpeed(followSpeed);
             ctrl->setFunAnimations(funAnimations);
@@ -3642,9 +3681,120 @@ int runSelfTest(HINSTANCE hInst) {
         if (maxStepDip > 60.0 || prevOut.away > 25.0) noTeleportOk = false;
     }
 
-    // Verify continuous FollowSpeed (0.5x / 1.0x / 2.0x / 3.0x / Classic v1.0.0) across 30/60/120 Hz sweeps
+    // Verify continuous FollowSpeed (0.5x..3.0x / Classic), FollowDistance (0.50x..3.00x),
+    // and Avoid Cursor at Rest across 30/60/120 Hz sweeps
+    unsigned followFailures = 0;
     bool followSpeedOk = true;
     for (int hz : {30, 60, 120}) {
+        for (int speed : {100, cat::kFollowSpeedClassic}) {
+            constexpr double scale = 0.78;
+            cat::CatController tc(400.0, 300.0, scale, false, 50);
+            tc.setBounds(2560.0, 1440.0);
+            tc.setFunAnimations(false);
+            tc.setFollowSpeed(speed);
+            double now = 1000.0, x = 400.0;
+            auto advance = [&](int frames, double velocity) {
+                double gap = 0.0;
+                for (int i = 0; i < frames; ++i) {
+                    now += 1000.0 / hz;
+                    x += velocity / hz;
+                    tc.pointerMove(x, 300.0, now);
+                    auto frame = tc.update(1.0 / hz, now);
+                    gap = std::hypot(x - frame.x, (300.0 - frame.y) / cat::CatController::DV) / scale;
+                }
+                return gap;
+            };
+            if (std::fabs(advance(1, 0.0) - 20.9) > 0.1) followFailures |= 1u << 0;
+            double nearGap = advance(hz * 2, 180.0);
+            tc.setAvoidCursor(false);
+            tc.setFollowDistance(300);
+            double farGap = advance(hz * 2, 180.0);
+            if (!(farGap > nearGap + 50.0)) followFailures |= 1u << 1;
+            if (std::fabs(advance(hz * 8, 0.0) - 125.4) > 1.0) followFailures |= 1u << 2;
+            tc.setFollowDistance(100);
+            if (std::fabs(advance(hz * 2, 0.0) - 41.8) > 1.0) followFailures |= 1u << 3;
+            tc.setFollowDistance(155);
+            if (std::fabs(advance(hz * 2, 0.0) - 64.79) > 1.0) followFailures |= 1u << 4;
+        }
+        // Moving path stays bit-identical; stationary upward stop curves aside earlier; resume stays smooth
+        for (int pct : {50, 100, 200, 300}) {
+            cat::CatController tc(600.0, 100.0, 1.0, false, pct);
+            tc.setBounds(1600.0, 1200.0);
+            tc.setFunAnimations(false);
+            auto original = std::make_unique<cat::CatController>(600.0, 100.0, 1.0, false, pct);
+            original->setBounds(1600.0, 1200.0);
+            original->setFunAnimations(false);
+            original->setAvoidCursor(false);
+            double x = 0.0, y = 0.0;
+            for (int i = 0; i <= 10 * hz; ++i) {
+                double now = 1000.0 + i * 1000.0 / hz;
+                double pointerY = 20.0 + 300.0 * std::max(0, 2 * hz - std::abs(i - 2 * hz)) / hz;
+                tc.pointerMove(600.0, pointerY, now);
+                auto frame = tc.update(1.0 / hz, now);
+                original->pointerMove(600.0, pointerY, now);
+                auto baseline = original->update(1.0 / hz, now);
+                if (i <= 4 * hz && (frame.x != baseline.x || frame.y != baseline.y ||
+                                    frame.pose.root.yaw != baseline.pose.root.yaw)) followFailures |= 1u << 5;
+                if (i == 10 * hz && (std::hypot(frame.x - baseline.x, frame.y - baseline.y) > 0.5 ||
+                    std::fabs(frame.pose.root.yaw - baseline.pose.root.yaw) > 0.01)) followFailures |= 1u << 6;
+                if (i == 4 * hz + hz / 4 && std::fabs(frame.x - 600.0) <= std::fabs(baseline.x - 600.0))
+                    followFailures |= 1u << 7;
+                if (i > 4 * hz && std::hypot(frame.x - 600.0 - x, frame.y - pointerY - y * cat::CatController::DV) > 700.0 / hz + 0.01)
+                    followFailures |= 1u << 8;
+                x = frame.x - 600.0;
+                y = (frame.y - pointerY) / cat::CatController::DV;
+            }
+            double restart = 11000.0 + 1000.0 / hz;
+            tc.pointerMove(610.0, 20.0, restart);
+            auto resumed = tc.update(1.0 / hz, restart);
+            if (std::hypot(resumed.x - 600.0 - x, resumed.y - 20.0 - y * cat::CatController::DV) > 24.0)
+                followFailures |= 1u << 9;
+            double radius = cat::kBaseDistance * pct / 100.0;
+            if (std::fabs(std::hypot(x, y) - radius) > 1.0)
+                followFailures |= 1u << 10;
+        }
+        // Right-up diagonal turn must not stall or snap on interrupt
+        for (bool interrupt : {false, true}) {
+            cat::CatController tc(2200.0, 2600.0, 0.78, false, 200);
+            tc.setBounds(4800.0, 4800.0);
+            tc.setFunAnimations(true);
+            double x = 0.0, y = 0.0, prev = 0.0;
+            for (int i = -hz; i <= 3 * hz; ++i) {
+                double now = 2000.0 + 1000.0 * i / hz;
+                double offset = 300.0 * i / (std::sqrt(2.0) * hz);
+                if (i <= 0) tc.pointerMove(2400.0 + offset, 2400.0 - offset, now);
+                if (interrupt && i == hz / 2) tc.pointerMove(2410.0, 2400.0, now);
+                const auto& f = tc.update(1.0 / hz, now);
+                double step = std::hypot(f.x - x, f.y - y);
+                if (i > 0 && (step - prev) * hz > 240.0) followFailures |= 1u << 13;
+                x = f.x; y = f.y; prev = step;
+            }
+        }
+        // Dropped input sample and distant pounce acceleration match baseline identically
+        for (bool flick : {false, true}) {
+            auto reference = std::make_unique<cat::CatController>(1200.0, 1800.0, 0.78, false, 200);
+            reference->setAvoidCursor(false);
+            cat::CatController tc(1200.0, 1800.0, 0.78, false, 200);
+            for (auto* ctrlPtr : {&tc, reference.get()}) {
+                ctrlPtr->setBounds(3000.0, 3000.0);
+                ctrlPtr->setFunAnimations(flick);
+                ctrlPtr->setFollowSpeed(flick ? 300 : 100);
+            }
+            for (int i = 0; i <= 2 * hz; ++i) {
+                const double now = 1000.0 + 1000.0 * i / hz;
+                const double movingY = (i <= hz) ? (1800.0 - 300.0 * i / hz) : (1500.0 + 900.0 * (i - hz) / hz);
+                const double y = flick ? ((i < hz / 2) ? 1800.0 : 300.0) : movingY;
+                if (flick || hz == 30 || i % 2 == 0) {
+                    tc.pointerMove(1200.0, y, now);
+                    reference->pointerMove(1200.0, y, now);
+                }
+                const auto& a = tc.update(1.0 / hz, now);
+                const auto& b = reference->update(1.0 / hz, now);
+                if (flick && i >= hz / 2 && b.y - y < 300.0) break;
+                if (a.x != b.x || a.y != b.y || a.pose.root.yaw != b.pose.root.yaw)
+                    followFailures |= 1u << 14;
+            }
+        }
         auto sweepGap = [hz](int speedVal) {
             cat::CatController tc(400.0, 300.0, 0.78, false);
             tc.setBounds(2560.0, 1440.0);
@@ -3652,9 +3802,9 @@ int runSelfTest(HINSTANCE hInst) {
             tc.setFollowSpeed(speedVal);
             double gap = 0.0;
             for (int i = 0; i <= hz / 5; ++i) {
-                double t = 1000.0 + i * 1000.0 / hz;
-                tc.pointerMove(400.0 + i * 6000.0 / hz, 300.0, t);
-                gap = tc.update(1.0 / hz, t).away;
+                double ts = 1000.0 + i * 1000.0 / hz;
+                tc.pointerMove(400.0 + i * 6000.0 / hz, 300.0, ts);
+                gap = tc.update(1.0 / hz, ts).away;
             }
             return gap;
         };
@@ -3664,6 +3814,39 @@ int runSelfTest(HINSTANCE hInst) {
         double turbo = sweepGap(300);
         double classic = sweepGap(cat::kFollowSpeedClassic);
         if (!(classic < 60.0 && classic < fast && turbo < fast && fast < standard && standard < slow)) followSpeedOk = false;
+    }
+    // Sampled 60Hz pixel-clearance check on vertical & diagonal stops at 2.00x (fast CI runtime, full arrow tip/shaft check)
+    for (double slope : {0.0, 0.5, 1.0, -1.0}) {
+        for (int speed : {150, 600, 1200}) {
+            if (slope < 0.0 && speed != 600) continue;
+            constexpr int hz = 60;
+            double vx = slope * speed;
+            cat::CatController tc(1200.0 + vx, 280.0 + speed, 0.78, false, 200);
+            tc.setBounds(4200.0, 3000.0);
+            tc.setFunAnimations(true);
+            cat::Canvas2D surface;
+            surface.resize(240, 240);
+            double stopGap = 0.0;
+            for (int i = -hz; i <= 3 * hz; ++i) {
+                double now = 2000.0 + 1000.0 * i / hz;
+                if (i <= 0) tc.pointerMove(1200.0 - vx * i / hz, 280.0 - speed * i / double(hz), now);
+                auto frame = tc.update(1.0 / hz, now);
+                if (i < 0) continue;
+                if (i == 0) stopGap = frame.y - 280.0;
+                if (frame.y - 280.0 > stopGap + 0.5) followFailures |= 1u << 11;
+                if (i % 4 != 0 && i != 3 * hz) continue;
+                surface.clear();
+                cat::CatRig::DrawOpts opts;
+                opts.x = 120.0 + frame.x - 1200.0;
+                opts.y = 120.0 + frame.y - 280.0;
+                opts.scale = frame.scale;
+                app.rig.draw(surface, frame.pose, opts);
+                bool tip  = (surface.pixels()[120 * 240 + 120] >> 24) != 0;
+                bool body = (surface.pixels()[129 * 240 + 124] >> 24) != 0;
+                int grace = (slope != 0.0) ? hz : (hz / 2);
+                if ((stopGap >= 80.0 || i >= grace) && (tip || body)) followFailures |= 1u << 12;
+            }
+        }
     }
     // Verify SemVer comparison & GitHub redirect tag extraction used by Check for Updates
     if (cat::compareSemVer("1.1.4", "v1.1.5") != -1 ||
@@ -3821,6 +4004,8 @@ int runSelfTest(HINSTANCE hInst) {
         wApp->langMode = LangMode::En;
         wApp->opacityPct = 70;
         wApp->followSpeed = 180;
+        wApp->followDistance = 155;
+        wApp->avoidCursor = false;
         wApp->showPawprints = true;
         wApp->showPawPads = false;
         wApp->pauseHotkeyEnabled = true;
@@ -3843,6 +4028,7 @@ int runSelfTest(HINSTANCE hInst) {
             rFile->yarnMode != wApp->yarnMode || rFile->hideFromCapture != wApp->hideFromCapture ||
             rFile->fadeOnTextSelect != wApp->fadeOnTextSelect || rFile->langMode != wApp->langMode ||
             rFile->opacityPct != wApp->opacityPct || rFile->followSpeed != wApp->followSpeed ||
+            rFile->followDistance != wApp->followDistance || rFile->avoidCursor != wApp->avoidCursor ||
             rFile->showPawprints != wApp->showPawprints || rFile->showPawPads != wApp->showPawPads ||
             rFile->pauseHotkeyEnabled != true || rFile->pauseHotkey != wApp->pauseHotkey) {
             prefsOk = false;
@@ -3856,7 +4042,7 @@ int runSelfTest(HINSTANCE hInst) {
             prefsOk = false;
         }
         wApp->pauseHotkeyEnabled = true;
-        // Legacy 14-line files and invalid line-15 hotkey values must cleanly default to OFF + Alt+Q
+        // Legacy 14/15-line files must cleanly default followDistance=100, avoidCursor=true & hotkey OFF
         for (const char* suffix : {"", "-1\n", "3\n", "0\n"}) {
             std::ofstream(tmpPref, std::ios::trunc) << "black\n78\n60\n2\n1\n1\n0\n1\n1\n2\n85\n" << suffix;
             auto legacy = std::make_unique<App>();
@@ -3864,19 +4050,23 @@ int runSelfTest(HINSTANCE hInst) {
                 legacy->cursorStyle != cat::CursorStyle::CatnipWand ||
                 legacy->opacityPct != 85 ||
                 legacy->followSpeed != cat::kFollowSpeedDefault ||
+                legacy->followDistance != cat::kDistanceDefault ||
+                legacy->avoidCursor != true ||
                 legacy->showPawprints != false ||
                 legacy->showPawPads != true ||
                 legacy->pauseHotkeyEnabled != false ||
                 legacy->pauseHotkey != cat::kDefaultPauseHotkey) prefsOk = false;
         }
-        // Invalid line-15 (plain key without modifier, macOS Cmd bit on Windows, negative) -> fallback OFF + Alt+Q
-        for (const char* badHk : {"-5\n", "81\n", "1638481\n"}) {
+        // Invalid line-15 (plain key without modifier, macOS Cmd bit on Windows, negative) -> fallback OFF + Alt+Q, untouched distance
+        for (const char* badHk : {"-5\n", "81\n", "200\n", "1638481\n"}) {
             std::ofstream(tmpPref, std::ios::trunc)
                 << "black\n78\n60\n0\n1\n1\n0\n1\n1\n0\n100\n100\n0\n1\n" << badHk;
             auto badLoad = std::make_unique<App>();
             if (!badLoad->loadPrefsFromFile(tmpPref) ||
                 badLoad->pauseHotkeyEnabled != false ||
-                badLoad->pauseHotkey != cat::kDefaultPauseHotkey) prefsOk = false;
+                badLoad->pauseHotkey != cat::kDefaultPauseHotkey ||
+                badLoad->followDistance != cat::kDistanceDefault ||
+                badLoad->avoidCursor != true) prefsOk = false;
         }
         {
             std::ofstream(tmpPref, std::ios::trunc) << "black\n78\n60\n0\n1\n1\n0\n1\n1\n0\n100\n1\n";
@@ -3896,6 +4086,7 @@ int runSelfTest(HINSTANCE hInst) {
             rReg->yarnMode != wApp->yarnMode || rReg->hideFromCapture != wApp->hideFromCapture ||
             rReg->fadeOnTextSelect != wApp->fadeOnTextSelect || rReg->langMode != wApp->langMode ||
             rReg->opacityPct != wApp->opacityPct || rReg->followSpeed != wApp->followSpeed ||
+            rReg->followDistance != wApp->followDistance || rReg->avoidCursor != wApp->avoidCursor ||
             rReg->showPawprints != wApp->showPawprints || rReg->showPawPads != wApp->showPawPads ||
             rReg->pauseHotkeyEnabled != true || rReg->pauseHotkey != wApp->pauseHotkey) {
             prefsOk = false;
@@ -3925,6 +4116,16 @@ int runSelfTest(HINSTANCE hInst) {
             if (app.hasActivePawprints()) ++spawnedCount;
         }
         if (spawnedCount == 0) pawprintsOk = false;
+        // Also verify destroying while active resets LayeredSprite::visible_ so recreated pawprints display immediately
+        app.clearPawprints(true);
+        app.spawnPawprint(center.x / app.dpiScale, center.y / app.dpiScale, 0.0, 0.78, t);
+        bool recreatedVisible = false;
+        for (const auto& s : app.pawPool) {
+            if (s.active && s.win.hwnd() && s.win.visible() && IsWindowVisible(s.win.hwnd())) {
+                recreatedVisible = true;
+            }
+        }
+        if (!recreatedVisible) pawprintsOk = false;
         for (int i = 0; i < 105; ++i) {
             t += 16.0;
             app.renderFrame(t);
@@ -4540,23 +4741,33 @@ int runSelfTest(HINSTANCE hInst) {
             if (sliderPct < 58 || sliderPct > 62 || !sliderSaved || !tm.isOpen()) trayMenuOk = false;
             tm.close();
         }
-        // 5) Open Behavior & Follow grouped submenu (subIdx=3): drag Follow Speed slider to 60% (~200=2.0x) + Classic + Reset
+        // 5) Open Behavior & Follow grouped submenu (subIdx=3): Follow Speed + Follow Distance sliders + Classic + Reset + Avoid Cursor
         {
             int spdVal = 100;
-            bool spdSaved = false;
+            bool followSaved = false;
             if (!tm.open(hInst, center, app.workRect, app.dpiScale, App::makeTrayCmdIds(),
                          [&]() { return app.getTrayMenuState(); },
                          [&](UINT cid, bool) { app.handleCommand(cid); }, false, false, nullptr,
-                         [&](int spd, bool saveNow) { app.followSpeed = spdVal = spd; if (saveNow) spdSaved = true; })) {
+                         [&](cat::FollowSetting setting, int pct, bool saveNow) {
+                             if (setting == cat::FollowSetting::Distance) app.followDistance = pct;
+                             else app.followSpeed = spdVal = pct;
+                             if (saveNow) followSaved = true;
+                         })) {
                 trayMenuOk = false;
             } else {
                 int fx = 0, fy = 0, slX = 0, slY = 0;
                 if (!tm.getMainSubmenuCenter(3, fx, fy)) trayMenuOk = false;
                 SendMessageW(tm.hwnd(), WM_MOUSEMOVE, 0, MAKELPARAM(fx, fy));
-                if (!tm.isSubOpen() || !tm.subHwnd() || !tm.getSubSliderPoint(0.6, slX, slY)) trayMenuOk = false;
+                if (!tm.isSubOpen() || !tm.subHwnd() || !tm.getSubSliderPoint(0.6, slX, slY, 7)) trayMenuOk = false;
                 SendMessageW(tm.subHwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(slX, slY));
                 SendMessageW(tm.subHwnd(), WM_LBUTTONUP, 0, MAKELPARAM(slX, slY));
-                if (spdVal < 190 || spdVal > 210 || !spdSaved || !tm.isOpen()) trayMenuOk = false;
+                if (spdVal < 190 || spdVal > 210 || !followSaved || !tm.isOpen()) trayMenuOk = false;
+                followSaved = false;
+                if (!tm.getSubSliderPoint(0.5, slX, slY, 8)) trayMenuOk = false;
+                SendMessageW(tm.subHwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(slX, slY));
+                if (followSaved || app.followDistance != 175) trayMenuOk = false;
+                SendMessageW(tm.subHwnd(), WM_LBUTTONUP, 0, MAKELPARAM(slX, slY));
+                if (!followSaved || app.followSpeed != spdVal || !tm.isOpen()) trayMenuOk = false;
                 int cx = 0, cy = 0;
                 if (!tm.getSubItemCenterByCmd(IDM_FOLLOW_CLASSIC, cx, cy)) trayMenuOk = false;
                 SendMessageW(tm.subHwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(cx, cy));
@@ -4564,6 +4775,12 @@ int runSelfTest(HINSTANCE hInst) {
                 if (tm.isOpen() || app.getTrayMenuState().followSpeed != cat::kFollowSpeedClassic) trayMenuOk = false;
                 tm.close();
             }
+            app.handleCommand(IDM_AVOID_CURSOR);
+            if (app.getTrayMenuState().avoidCursor) trayMenuOk = false;
+            app.handleCommand(IDM_AVOID_CURSOR);
+            if (!app.getTrayMenuState().avoidCursor) trayMenuOk = false;
+            app.handleCommand(IDM_DISTANCE_RESET);
+            if (app.followDistance != cat::kDistanceDefault || app.followSpeed != cat::kFollowSpeedClassic) trayMenuOk = false;
             app.handleCommand(IDM_FOLLOW_RESET);
             if (app.followSpeed != cat::kFollowSpeedDefault) trayMenuOk = false;
         }
@@ -4771,8 +4988,9 @@ int runSelfTest(HINSTANCE hInst) {
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
 
+    const bool followDistanceOk = (followFailures == 0);
     bool passed = app.drawn && visible >= 100 && clickThrough && sleepTier == 2 && fsTestOk &&
-                  noTeleportOk && followSpeedOk && remapOk && yarnModeOk && yarnZOk && captureHideOk &&
+                  noTeleportOk && followDistanceOk && followSpeedOk && remapOk && yarnModeOk && yarnZOk && captureHideOk &&
                   prefsOk && pawprintsOk && dizzyOk && funAnimsOk && displayChangeOk && textFadeOk &&
                   trayMenuOk && hotkeyOk;
     std::ofstream log(getExeDir() + L"\\test.log", std::ios::trunc);
@@ -4784,6 +5002,8 @@ int runSelfTest(HINSTANCE hInst) {
         << " sleep_tier=" << sleepTier
         << " fs_detect=" << (fsTestOk ? "true" : "false")
         << " no_teleport=" << (noTeleportOk ? "true" : "false")
+        << " follow_fail_mask=" << followFailures
+        << " follow_distance_ok=" << (followDistanceOk ? "true" : "false")
         << " follow_speed_ok=" << (followSpeedOk ? "true" : "false")
         << " max_step_dip=" << maxStepDip
         << " remap_ok=" << (remapOk ? "true" : "false")

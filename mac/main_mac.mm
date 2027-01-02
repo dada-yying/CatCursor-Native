@@ -195,9 +195,11 @@ struct MacApp {
     int sizeVal = 78;
     int opacityPct = 100; // Global opacity ceiling: continuous 20..100%
     bool opacityDirty = false;
-    bool followSpeedDirty = false;
+    bool followDirty = false;
     int fpsCap = 0; // 0=Auto (up to 120Hz ProMotion + CPU headroom), 60, 30
     int followSpeed = cat::kFollowSpeedDefault; // 50..300 (0.5x..3.0x continuous) or 2=Classic (v1.0.0)
+    int followDistance = cat::kDistanceDefault; // 50..300 (0.50x..3.00x continuous, step 0.05x)
+    bool avoidCursor = true;                    // default ON: curve aside before covering a stationary cursor
     std::atomic<bool> updateCheckRunning{false};
     cat::CursorStyle cursorStyle = cat::CursorStyle::CatnipWand;
     YarnMode yarnMode = YarnMode::HideOnFileDrag;
@@ -371,6 +373,12 @@ struct MacApp {
             pauseHotkeyEnabled = false;
             pauseHotkey = cat::kDefaultPauseHotkey;
         }
+        int fd = cat::kDistanceDefault;
+        if (f >> fd) followDistance = cat::normalizeDistance(fd);
+        else followDistance = cat::kDistanceDefault;
+        int ac = 1;
+        if (f >> ac && (ac == 0 || ac == 1)) avoidCursor = (ac != 0);
+        else avoidCursor = true;
         catAlpha = catAlphaTarget = 255.0 * (opacityPct / 100.0);
         return true;
     }
@@ -389,7 +397,9 @@ struct MacApp {
             std::to_string(static_cast<int>(followSpeed)) + "\n" +
             (showPawprints ? "1\n" : "0\n") +
             (showPawPads ? "1\n" : "0\n") +
-            std::to_string(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, true)) + "\n";
+            std::to_string(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, true)) + "\n" +
+            std::to_string(followDistance) + "\n" +
+            (avoidCursor ? "1\n" : "0\n");
 
         // Atomic write via sibling .tmp + fsync + rename so power loss / read-only dir never truncates prefs.
         std::string tmpPath = path + ".tmp";
@@ -468,6 +478,12 @@ struct MacApp {
                 pauseHotkeyEnabled = false;
                 pauseHotkey = cat::kDefaultPauseHotkey;
             }
+            if ([ud objectForKey:@"CatCursor.FollowDistance"]) {
+                NSInteger fd = [ud integerForKey:@"CatCursor.FollowDistance"];
+                followDistance = cat::normalizeDistance(static_cast<int>(fd));
+            }
+            if ([ud objectForKey:@"CatCursor.AvoidCursor"])
+                avoidCursor = [ud boolForKey:@"CatCursor.AvoidCursor"];
             catAlpha = catAlphaTarget = 255.0 * (opacityPct / 100.0);
             return true;
         }
@@ -493,6 +509,8 @@ struct MacApp {
             [ud setBool:showPawPads forKey:@"CatCursor.ShowPawPads"];
             [ud setInteger:static_cast<NSInteger>(cat::packStoredHotkey(pauseHotkeyEnabled, pauseHotkey, true))
                     forKey:@"CatCursor.PauseHotkey"];
+            [ud setInteger:followDistance forKey:@"CatCursor.FollowDistance"];
+            [ud setBool:avoidCursor forKey:@"CatCursor.AvoidCursor"];
             [ud synchronize];
         }
     }
@@ -532,7 +550,7 @@ struct MacApp {
             s.active = false;
             s.lastAlpha = 0;
             if (destroyPanels) s.win.destroy();
-            else s.win.setAlpha(0);
+            else s.win.hide(true);
         }
     }
 
@@ -593,7 +611,7 @@ struct MacApp {
 
     void updatePawprints(double now) {
         if (!showPawprints) {
-            if (hasActivePawprints()) clearPawprints(true);
+            if (hasActivePawprints()) clearPawprints(false);
             return;
         }
         double alphaCeiling = 136.0 * std::clamp(catAlpha / 255.0, 0.0, 1.0);
@@ -796,7 +814,8 @@ struct MacApp {
 
     void ensureController(double dipX, double dipY, double now) {
         if (!ctrl) {
-            ctrl = std::make_unique<cat::CatController>(dipX, dipY, sizeVal / 100.0, false);
+            ctrl = std::make_unique<cat::CatController>(dipX, dipY, sizeVal / 100.0, false, followDistance);
+            ctrl->setAvoidCursor(avoidCursor);
             ctrl->setBounds(viewW, viewH);
             ctrl->setFollowSpeed(followSpeed);
             ctrl->setFunAnimations(funAnimations);
@@ -1547,6 +1566,8 @@ struct MacApp {
         st.cursorStyle = static_cast<int>(cursorStyle);
         st.yarnMode = static_cast<int>(yarnMode);
         st.followSpeed = static_cast<int>(followSpeed);
+        st.followDistance = followDistance;
+        st.avoidCursor = avoidCursor;
         st.fpsCap = fpsCap;
         st.langMode = static_cast<int>(langMode);
         st.isEnglish = useEnglish();
@@ -1588,8 +1609,19 @@ struct MacApp {
             case catmac::CMD_FOLLOW_RESET:
             case catmac::CMD_FOLLOW_CLASSIC:
                 followSpeed = (cmdId == catmac::CMD_FOLLOW_CLASSIC) ? cat::kFollowSpeedClassic : cat::kFollowSpeedDefault;
-                followSpeedDirty = false;
+                followDirty = false;
                 if (ctrl) ctrl->setFollowSpeed(followSpeed);
+                savePrefs();
+                break;
+            case catmac::CMD_DISTANCE_RESET:
+                followDistance = cat::kDistanceDefault;
+                followDirty = false;
+                if (ctrl) ctrl->setFollowDistance(followDistance);
+                savePrefs();
+                break;
+            case catmac::CMD_AVOID_CURSOR:
+                avoidCursor = !avoidCursor;
+                if (ctrl) ctrl->setAvoidCursor(avoidCursor);
                 savePrefs();
                 break;
             case catmac::CMD_FPS_AUTO:      fpsCap = 0;    savePrefs(); break;
@@ -1650,7 +1682,7 @@ struct MacApp {
                 break;
             case catmac::CMD_PAWPRINTS:
                 showPawprints = !showPawprints;
-                if (!showPawprints) clearPawprints(true);
+                if (!showPawprints) clearPawprints(false);
                 else prewarmPawprints();
                 savePrefs();
                 break;
@@ -1935,7 +1967,7 @@ struct MacApp {
         yarnActive = false;
         yarnZState = 0;
         yarnWin.hide(true);
-        clearPawprints(true);
+        clearPawprints(false);
         wandBx = wandBy = wandBvx = wandBvy = wandSmVx = wandSmVy = 0.0;
         wandQx = wandQy = 0;
         wandInited = false;
@@ -2569,6 +2601,8 @@ int runSelfTest() {
         tmpApp.langMode = LangMode::En;
         tmpApp.opacityPct = 70;
         tmpApp.followSpeed = 180;
+        tmpApp.followDistance = 155;
+        tmpApp.avoidCursor = false;
         tmpApp.showPawprints = true;
         tmpApp.showPawPads = false;
         std::string tmpPref = "/tmp/catcursor_mac_selftest_prefs.txt";
@@ -2585,9 +2619,116 @@ int runSelfTest() {
               loaded.langMode == LangMode::En &&
               loaded.opacityPct == 70 &&
               loaded.followSpeed == 180 &&
+              loaded.followDistance == 155 &&
+              loaded.avoidCursor == false &&
               loaded.showPawprints == true &&
               loaded.showPawPads == false,
               "Preferences reload round-trip");
+        // Verify legacy 15-line preferences default followDistance=100 & avoidCursor=true
+        {
+            std::ofstream lf(tmpPref, std::ios::trunc);
+            lf << "calico\n78\n0\n0\n1\n1\n0\n1\n1\n0\n100\n100\n0\n1\n0\n";
+        }
+        MacApp legacyLoaded;
+        check(legacyLoaded.loadPrefsFromFile(tmpPref) &&
+              legacyLoaded.followDistance == cat::kDistanceDefault &&
+              legacyLoaded.avoidCursor == true,
+              "Legacy 15-line preferences default followDistance=1.00x & avoidCursor=ON");
+        // Verify Follow Distance (0.50x..3.00x, Classic compatible) & Avoid Cursor at Rest across 30/60/120 Hz
+        {
+            unsigned fdFail = 0;
+            for (int hz : {30, 60, 120}) {
+                for (int spd : {100, cat::kFollowSpeedClassic}) {
+                    constexpr double sc = 0.78;
+                    cat::CatController tc(400.0, 300.0, sc, false, 50);
+                    tc.setBounds(2560.0, 1440.0);
+                    tc.setFunAnimations(false);
+                    tc.setFollowSpeed(spd);
+                    double now = 1000.0, x = 400.0;
+                    auto adv = [&](int frames, double vel) {
+                        double gap = 0.0;
+                        for (int i = 0; i < frames; ++i) {
+                            now += 1000.0 / hz;
+                            x += vel / hz;
+                            tc.pointerMove(x, 300.0, now);
+                            auto f = tc.update(1.0 / hz, now);
+                            gap = std::hypot(x - f.x, (300.0 - f.y) / cat::CatController::DV) / sc;
+                        }
+                        return gap;
+                    };
+                    if (std::fabs(adv(1, 0.0) - 20.9) > 0.1) fdFail |= 1u << 0;
+                    double nearGap = adv(hz * 2, 180.0);
+                    tc.setAvoidCursor(false);
+                    tc.setFollowDistance(300);
+                    double farGap = adv(hz * 2, 180.0);
+                    if (!(farGap > nearGap + 50.0)) fdFail |= 1u << 1;
+                    if (std::fabs(adv(hz * 8, 0.0) - 125.4) > 1.0) fdFail |= 1u << 2;
+                    tc.setFollowDistance(155);
+                    if (std::fabs(adv(hz * 2, 0.0) - 64.79) > 1.0) fdFail |= 1u << 3;
+                }
+                // Moving trajectory bit-identical; stationary upward stop dodges earlier; resume stays smooth
+                for (int pct : {50, 100, 200, 300}) {
+                    cat::CatController tc(600.0, 100.0, 1.0, false, pct);
+                    tc.setBounds(1600.0, 1200.0);
+                    tc.setFunAnimations(false);
+                    cat::CatController base(600.0, 100.0, 1.0, false, pct);
+                    base.setBounds(1600.0, 1200.0);
+                    base.setFunAnimations(false);
+                    base.setAvoidCursor(false);
+                    double rx = 0.0, ry = 0.0;
+                    for (int i = 0; i <= 10 * hz; ++i) {
+                        double now = 1000.0 + i * 1000.0 / hz;
+                        double ptrY = 20.0 + 300.0 * std::max(0, 2 * hz - std::abs(i - 2 * hz)) / hz;
+                        tc.pointerMove(600.0, ptrY, now);
+                        auto f = tc.update(1.0 / hz, now);
+                        base.pointerMove(600.0, ptrY, now);
+                        auto b = base.update(1.0 / hz, now);
+                        if (i <= 4 * hz && (f.x != b.x || f.y != b.y || f.pose.root.yaw != b.pose.root.yaw)) fdFail |= 1u << 4;
+                        if (i == 4 * hz + hz / 4 && std::fabs(f.x - 600.0) <= std::fabs(b.x - 600.0)) fdFail |= 1u << 5;
+                        if (i > 4 * hz && std::hypot(f.x - 600.0 - rx, f.y - ptrY - ry * cat::CatController::DV) > 700.0 / hz + 0.01)
+                            fdFail |= 1u << 6;
+                        rx = f.x - 600.0;
+                        ry = (f.y - ptrY) / cat::CatController::DV;
+                    }
+                    double radius = cat::kBaseDistance * pct / 100.0;
+                    if (std::fabs(std::hypot(rx, ry) - radius) > 1.0) fdFail |= 1u << 7;
+                }
+            }
+            // Rendered pixel-clearance check on 60Hz vertical & diagonal stops at 2.00x distance
+            for (double slope : {0.0, 0.5, 1.0, -1.0}) {
+                for (int spd : {150, 600, 1200}) {
+                    if (slope < 0.0 && spd != 600) continue;
+                    constexpr int hz = 60;
+                    double vx = slope * spd;
+                    cat::CatController tc(1200.0 + vx, 280.0 + spd, 0.78, false, 200);
+                    tc.setBounds(4200.0, 3000.0);
+                    tc.setFunAnimations(true);
+                    cat::Canvas2D surf;
+                    surf.resize(240, 240);
+                    double stopGap = 0.0;
+                    for (int i = -hz; i <= 3 * hz; ++i) {
+                        double now = 2000.0 + 1000.0 * i / hz;
+                        if (i <= 0) tc.pointerMove(1200.0 - vx * i / hz, 280.0 - spd * i / double(hz), now);
+                        auto f = tc.update(1.0 / hz, now);
+                        if (i < 0) continue;
+                        if (i == 0) stopGap = f.y - 280.0;
+                        if (f.y - 280.0 > stopGap + 0.5) fdFail |= 1u << 8;
+                        if (i % 4 != 0 && i != 3 * hz) continue;
+                        surf.clear();
+                        cat::CatRig::DrawOpts opts;
+                        opts.x = 120.0 + f.x - 1200.0;
+                        opts.y = 120.0 + f.y - 280.0;
+                        opts.scale = f.scale;
+                        rig.draw(surf, f.pose, opts);
+                        bool tip  = (surf.pixels()[120 * 240 + 120] >> 24) != 0;
+                        bool body = (surf.pixels()[129 * 240 + 124] >> 24) != 0;
+                        int grace = (slope != 0.0) ? hz : (hz / 2);
+                        if ((stopGap >= 80.0 || i >= grace) && (tip || body)) fdFail |= 1u << 9;
+                    }
+                }
+            }
+            check(fdFail == 0, "Follow Distance (0.50x..3.00x) & Avoid Cursor at Rest across 30/60/120 Hz");
+        }
         check(cat::compareSemVer("1.1.4", "v1.1.5") == -1 &&
               cat::compareSemVer("1.1.5", "v1.1.5") == 0 &&
               cat::extractTagFromReleaseUrl("https://github.com/Nemo-TuTu/CatCursor-Native/releases/tag/v1.2.0") == "v1.2.0",
@@ -2850,6 +2991,36 @@ int runSelfTest() {
                   "Spreadsheet '+' & custom I-beam cursor classifier (WPS/Excel fade without false triggers)");
         }
 
+        // Verify MacLayeredSprite resets cached frame/alpha across destroy()+create() so small pawprint
+        // panels (26x26) never stay stuck at NSPanel's initial 64x64 size after pause/resume or toggle.
+        {
+            catmac::MacLayeredSprite pawProbe;
+            bool okPawSize = pawProbe.create(kCGStatusWindowLevel);
+            if (okPawSize) {
+                pawProbe.setExcludeFromCapture(true);
+                pawProbe.ensureSize(52, 52);
+                pawProbe.canvas().clear();
+                pawProbe.present(120.0, 120.0, 26.0, 26.0, 2.0, 120);
+                NSRect f1 = pawProbe.panel().frame;
+                okPawSize = (std::fabs(f1.size.width - 26.0) < 0.5 && std::fabs(f1.size.height - 26.0) < 0.5);
+                pawProbe.destroy();
+                if (okPawSize && pawProbe.create(kCGStatusWindowLevel)) {
+                    pawProbe.setExcludeFromCapture(true);
+                    pawProbe.ensureSize(52, 52);
+                    pawProbe.canvas().clear();
+                    pawProbe.present(148.0, 148.0, 26.0, 26.0, 2.0, 120);
+                    NSRect f2 = pawProbe.panel().frame;
+                    okPawSize = (pawProbe.visible() &&
+                                 std::fabs(f2.size.width - 26.0) < 0.5 &&
+                                 std::fabs(f2.size.height - 26.0) < 0.5);
+                } else {
+                    okPawSize = false;
+                }
+                pawProbe.destroy();
+            }
+            check(okPawSize, "MacLayeredSprite destroy/recreate preserves exact 26x26 pawprint panel size");
+        }
+
         sprite.destroy();
 
         auto mem = catmac::queryProcessMemory();
@@ -3078,14 +3249,19 @@ int main(int argc, const char* argv[]) {
                     app.armNextTimer(now);
                 }
             },
-            [&app](int spd, bool saveNow) {
-                app.followSpeed = cat::normalizeFollowSpeed(spd);
-                if (app.ctrl) app.ctrl->setFollowSpeed(app.followSpeed);
+            [&app](cat::FollowSetting setting, int pct, bool saveNow) {
+                if (setting == cat::FollowSetting::Distance) {
+                    app.followDistance = cat::normalizeDistance(pct);
+                    if (app.ctrl) app.ctrl->setFollowDistance(app.followDistance);
+                } else {
+                    app.followSpeed = cat::normalizeFollowSpeed(pct);
+                    if (app.ctrl) app.ctrl->setFollowSpeed(app.followSpeed);
+                }
                 if (saveNow) {
-                    app.followSpeedDirty = false;
+                    app.followDirty = false;
                     app.savePrefs();
                 } else {
-                    app.followSpeedDirty = true;
+                    app.followDirty = true;
                 }
             },
             [&app](bool open) {
@@ -3102,7 +3278,7 @@ int main(int argc, const char* argv[]) {
                 } else if (!open) {
                     bool needSave = false;
                     if (app.opacityDirty) { app.opacityDirty = false; needSave = true; }
-                    if (app.followSpeedDirty) { app.followSpeedDirty = false; needSave = true; }
+                    if (app.followDirty) { app.followDirty = false; needSave = true; }
                     if (needSave) app.savePrefs();
                     if (!app.suspended) {
                         double now = catmac::nowMs();

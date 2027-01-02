@@ -26,6 +26,9 @@ public:
     static constexpr double SE = 0.3746065934159120; // sin(22 deg)
     static constexpr double CE = 0.9271838545667874; // cos(22 deg)
 
+    static constexpr double headHalfWidth() { return HEAD_SCALE * SKULL[0]; }
+    static constexpr double headPull() { return HEAD_PULL; }
+
     struct DrawOpts {
         double x = 0;
         double y = 0;
@@ -1764,14 +1767,14 @@ private:
                 return lerpV(rig.tail[idx], rig.tail[idx + 1], cu - idx);
             };
             // Returns C1-continuous visibility weight in [0, 1] with zero silhouette-rim cliff.
-            auto tailVisAt = [&](double u, Proj2& outP, double& outR) -> double {
+            auto tailVisAt = [&, self = this](double u, Proj2& outP, double& outR) -> double {
                 outP = project(sampleTail(u));
                 outR = SolvedRig::tailR(u);
                 double tol = (u < 2.5) ? (outR + 3.2) : (outR + 2.2);
                 if (!checkHeadSplit) {
-                    return 1.0 - occlusionAt(outP.x, outP.y, outP.depth + tol, kNonTailMask, 2.6);
+                    return 1.0 - self->occlusionAt(outP.x, outP.y, outP.depth + tol, kNonTailMask, 2.6);
                 }
-                double bodyVis = 1.0 - occlusionAt(outP.x, outP.y, outP.depth + tol, kBodyLegMask, 2.6);
+                double bodyVis = 1.0 - self->occlusionAt(outP.x, outP.y, outP.depth + tol, kBodyLegMask, 2.6);
                 if (bodyVis <= 0.02) return 0.0;
 
                 if (!onlyFrontOfHead) {
@@ -1780,7 +1783,7 @@ private:
                     return bodyVis;
                 }
                 // In-front-of-head pass: C1-smooth against real skull surface AND headEF depth.
-                double headVis = 1.0 - occlusionAt(outP.x, outP.y, outP.depth + outR + 0.6, kHeadMask, 2.2);
+                double headVis = 1.0 - self->occlusionAt(outP.x, outP.y, outP.depth + outR + 0.6, kHeadMask, 2.2);
                 double rimVis  = smooth((outP.depth + outR * 0.5) - headEF.depth, -1.5, 2.5);
                 return bodyVis * headVis * rimVis;
             };

@@ -3,6 +3,7 @@
 // pointer and what the cat is doing, and gets back the mouse's pose plus requests for the cat (swat, hold, let go).
 
 #include "../src/canvas2d.h"
+#include "../src/cat_controller.h"
 #include <algorithm>
 #include <cmath>
 #include <string_view>
@@ -20,8 +21,15 @@ inline double catAway(double yaw, std::string_view state) {
 }
 
 // Seen from behind, the cat's body rises over the spot in front of its paws and covers the pointer. Drawing the cat
-// this much lower keeps the pointer just ahead of its ears. Measured from the rendered silhouettes.
-inline double catDropFor(double away, double catScale) { return away * (80.0 * catScale + 14.0); }
+// this much lower keeps the pointer just ahead of its ears. Measured from the rendered silhouettes. `distance` is the
+// follow distance (1 = default): a cat that stays further back anyway needs less of it.
+inline double catDropFor(double away, double catScale, double distance) {
+    double further = (distance - 1.0) * cat::kBaseDistance * cat::CatController::DV * catScale;
+    return away * std::max(0.0, 80.0 * catScale + 14.0 - further);
+}
+
+// How much further off than usual the cat may sit so that a swat still looks like a hit, in the cat's own units.
+inline constexpr double kReachSlack = 12.0;
 
 enum class MouseMood { Calm, Alert, Hit, Caught, Escaping, Friends, Asleep };
 
@@ -46,7 +54,7 @@ public:
         double catX = 0, catY = 0; // cat's ground position, DIPs
         double catScale = 1.0;
         std::string_view catState; // CatController's state name
-        double away = 0.0;         // 1 = the cat shows its back (mouse further up the screen), out of paw's reach
+        double away = 0.0;         // 1 = out of paw's reach: the cat shows its back (mouse further up the screen) or is too far off
         bool play = true;          // false: the cat only follows (game switched off, or the user is reading / typing)
     };
 
