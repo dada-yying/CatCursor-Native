@@ -15,6 +15,7 @@
 #include "linux_bus.h"
 #include "linux_png.h"
 #include "linux_x11.h"
+#include "pawprints.h"
 #include "updater.h"
 
 #include <fcntl.h>
@@ -270,6 +271,7 @@ struct App {
     std::array<PawSlot, 6> paws;
     size_t pawNext = 0;
     bool pawsReady = false;
+    Pawprints pawprints;
 
     // Session
     bool wayland = false;       // running through XWayland
@@ -1177,8 +1179,9 @@ struct App {
         if (yarnActive) renderYarn(p, box, dt, now);
         renderButterfly();
 
+        const auto& prints = pawprints.update(p, dt);
         if (cfg.showPawprints && !textSelecting && !typing(now)) {
-            for (int i = 0; i < p.footprintCount; ++i) spawnPaw(p.footprints[static_cast<size_t>(i)], now);
+            for (const auto& fp : prints) spawnPaw(fp, now);
         }
         updatePaws(now);
         updateCursorOverlay();
@@ -2299,6 +2302,22 @@ int selfTest() {
                 for (auto& s : app.paws) below &= at(s.win.window()) < at(app.catWin.window());
                 if (kids) XFree(kids);
             }
+            // A quick flick makes the cat dash. Keep the pointer moving so that the dash never ends.
+            app.ptr.x = app.mon.rect.left + 200;
+            app.ptr.y = app.mon.rect.top + 400;
+            rest(200);
+            for (int i = 0; i < 6; ++i) step(70);
+            int during = 0, shared = 0;
+            size_t slot = app.pawNext;
+            for (int i = 0; i < 500; ++i) {
+                double a = i * 0.02;
+                app.ptr.y = app.mon.rect.top + 400 + 200 * std::sin(a) * app.scale;
+                step(-4.0 * std::sin(a) * app.scale);
+                shared += app.ctrl->update(0.0, t).footprintCount;
+                during += slot != app.pawNext;
+                slot = app.pawNext;
+            }
+            check(shared <= 3 && during >= 20, "Pawprints: come back after a dash although the pointer keeps moving");
             app.onCommand(CMD_PAWPRINTS);
             check(prints > 0 && below && app.catWin.visible() && !app.pawsReady, "Pawprints: always on screen before the cat, and below it");
 
