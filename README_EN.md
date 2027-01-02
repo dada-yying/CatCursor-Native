@@ -57,6 +57,21 @@ Not available on Wayland: scroll-wheel rolls, fading while typing and the paste 
 
 To see one right away, use **Play with the Cat** in the menu: feed a dried fish, release a butterfly, belly up, wave, dance, make biscuits. Move the pointer where you want it and stop; the cat starts once it sits. If you move early on, it waits and starts over when you stop again.
 
+### Roaming
+
+Tick **Roaming** in the menu and the cat stops following the pointer and lives on your desktop:
+
+| Situation | What the cat does |
+| --- | --- |
+| Left alone | Strolls, dashes about, plays with a yarn ball, hunts a butterfly, and in between rests, plays its small acts and naps |
+| There are windows | Sits on top of them. It rides along when you drag the window and drops when the window is closed, minimised or maximised |
+| It feels like company | Walks over, follows the pointer for a while and leaves again; meanwhile everything works as usual |
+| You click it or move the pointer next to it | A click always brings it over; moving the pointer mostly does, but sometimes it runs off to tease you |
+| **Play with the Cat → Call the Cat** | Runs to the pointer at once |
+| It sits on the text you read | Steps aside |
+
+Clicks elsewhere, drags and the wheel do not disturb it. It stays on the screen it is on until it visits you on another one. A window needs some space above it for the cat to sit there.
+
 ### Play with the little mouse
 
 Choose **Little Mouse** under **Cursor Style** and the pointer becomes a mouse; the tip of its nose is where you click, and it handles like an ordinary arrow:
@@ -78,6 +93,7 @@ The cat leaves the mouse alone while you are over text, selecting, typing (detec
 - **Cat Size** and **Opacity** (20%–100%)
 - **Cursor Style**: Catnip Wand (default) / Little Mouse / Red Laser Dot / Black Dot / Native Cursor
   - Except with the native cursor, the pointer changes with its purpose: a text bar over text and input fields, double arrows for resizing windows and panes, a four-way arrow for moving, a prohibition sign where something is not allowed and a crosshair for precise selection, in the colour of the chosen style
+- **Roaming**: the cat goes its own way instead of following the pointer (off by default)
 - **Play with the Cat**: dried fish / butterfly / belly up / wave / dance / make biscuits
 - **Behavior & Follow**: follow speed 0.5×–3.0× or Classic; follow distance 0.50×–3.00×; Avoid Cursor at Rest (on by default: the cat turns aside instead of stopping on top of the pointer); the yarn ball can hide on file drags, always show, or be off
 - **Settings**:

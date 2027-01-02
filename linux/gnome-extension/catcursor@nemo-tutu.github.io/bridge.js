@@ -3,7 +3,8 @@
 // Wayland deliberately hides the global pointer from ordinary clients. This bridge gives the native
 // CatCursor process exactly what it needs and nothing else: pointer position, mouse button state,
 // "is this monitor fullscreen", the outline of the current cursor (so the cat can fade over text), and the
-// ability to hide the hardware cursor while the cat is running.
+// ability to hide the hardware cursor while the cat is running. While the cat roams it also gets the outlines of
+// the windows on the current workspace (position and size only), because it likes to sit on them.
 // It never touches the keyboard or the clipboard contents. As soon as CatCursor leaves the bus,
 // polling stops and the cursor is shown again.
 //
@@ -28,6 +29,12 @@ const IFACE = `
       <arg type="u" direction="in" name="mode"/>
       <arg type="b" direction="in" name="hideCursor"/>
     </method>
+    <method name="WatchWindows">
+      <arg type="b" direction="in" name="on"/>
+    </method>
+    <signal name="Windows">
+      <arg type="a(uiiii)" name="windows"/>
+    </signal>
     <signal name="Ready"/>
     <signal name="Gone"/>
     <signal name="State">
@@ -75,6 +82,8 @@ export default class CatCursorBridge {
         this._timerId = 0;
         this._timerMs = 0;
         this._last = '';
+        this._watchWindows = false;
+        this._lastWindows = '';
         this._lastChangeUs = 0;
 
         this._tracker = global.backend.get_cursor_tracker?.() ??
@@ -142,8 +151,18 @@ export default class CatCursorBridge {
         invocation.return_value(null);
     }
 
+    // D-Bus: called by the native process after SetMode.
+    WatchWindowsAsync([on], invocation) {
+        if (invocation.get_sender() === this._client) {
+            this._watchWindows = on;
+            this._lastWindows = '';
+        }
+        invocation.return_value(null);
+    }
+
     _reset() {
         this._mode = MODE_OFF;
+        this._watchWindows = false;
         this._cursorSerial++;
         if (this._cursorTimerId) {
             GLib.source_remove(this._cursorTimerId);
@@ -185,7 +204,29 @@ export default class CatCursorBridge {
         });
     }
 
+    _pollWindows() {
+        const workspace = global.workspace_manager.get_active_workspace();
+        const list = [];
+        for (const actor of global.get_window_actors()) { // bottom to top
+            const win = actor.meta_window;
+            if (!win || win.is_override_redirect() || win.minimized || !win.located_on_workspace(workspace))
+                continue;
+            if (win.window_type !== Meta.WindowType.NORMAL && win.window_type !== Meta.WindowType.DIALOG)
+                continue;
+            const r = win.get_frame_rect();
+            list.push([win.get_id() >>> 0, r.x, r.y, r.width, r.height]);
+        }
+        const key = list.join();
+        if (key === this._lastWindows)
+            return;
+        this._lastWindows = key;
+        this._lastChangeUs = GLib.get_monotonic_time();
+        this._emit('Windows', new GLib.Variant('(a(uiiii))', [list]));
+    }
+
     _poll() {
+        if (this._watchWindows && this._mode === MODE_ACTIVE)
+            this._pollWindows();
         const [x, y, mods] = global.get_pointer();
         const index = global.display.get_current_monitor();
         // UI scale in stage coordinates: 1 when mutter lays monitors out in logical pixels.

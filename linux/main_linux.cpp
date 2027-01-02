@@ -11,6 +11,7 @@
 #include "../src/yarn.h"
 
 #include "cat_acts.h"
+#include "cat_roam.h"
 #include "linux_bus.h"
 #include "linux_png.h"
 #include "linux_x11.h"
@@ -163,6 +164,8 @@ enum Cmd : int {
     CMD_AVOID_CURSOR,
     CMD_AUTOSTART,
     CMD_CHECK_UPDATES,
+    CMD_ROAM,
+    CMD_COME_HERE,
     CMD_OPEN_REPO,
     CMD_TOGGLE,
     CMD_EXIT,
@@ -190,6 +193,7 @@ struct Settings {
     int pauseHotkey = 0;     // not available on Linux; kept for the same reason as hideFromCapture
     int followDistance = cat::kDistanceDefault;
     bool avoidCursor = true;
+    bool roaming = false;    // Linux only: kept on a named line at the end, clear of the shared numbers
 
     bool operator==(const Settings&) const = default;
 
@@ -223,6 +227,8 @@ struct Settings {
         next([](int) { return true; }, [&](int v) { pauseHotkey = v; });
         next([](int) { return true; }, [&](int v) { followDistance = cat::normalizeDistance(v); });
         next(range(0, 1), [&](int v) { avoidCursor = v; });
+        f.clear();
+        for (std::string line; std::getline(f, line);) if (line == "linux-roaming") roaming = true;
         return true;
     }
 
@@ -235,6 +241,7 @@ struct Settings {
           << funAnimations << "\n" << fadeOnTextSelect << "\n" << static_cast<int>(langMode) << "\n"
           << opacityPct << "\n" << followSpeed << "\n" << showPawprints << "\n" << showPawPads << "\n"
           << pauseHotkey << "\n" << followDistance << "\n" << avoidCursor << "\n";
+        if (roaming) f << "linux-roaming\n";
         f.flush();
         return f.good();
     }
@@ -247,7 +254,7 @@ struct App {
     bool keepPrefs = true; // off in the self-test: it must not touch the user's settings
 
     cat::RasterScratch scratch;
-    LayeredSprite catWin, yarnWin;
+    LayeredSprite catWin, yarnWin, flyWin;
     CursorOverlay cursor;
     cat::CatRig rig;
     std::unique_ptr<cat::CatController> ctrl;
@@ -312,6 +319,14 @@ struct App {
 
     // Idle acts, treats and toys
     CatActs acts{static_cast<uint32_t>(time(nullptr))};
+
+    // Roaming: the cat has a will of its own
+    CatRoam roam{static_cast<uint32_t>(time(nullptr)) ^ 0x5bd1e995u};
+    bool roamOn = false, roamFollowed = false; // roamFollowed: what the controller was last set up for
+    std::vector<RoamWindow> roamWindows;    // on the cat's monitor
+    std::vector<BridgeWindow> shellWindows; // Wayland: as reported by the shell
+    double roamTickMs = 0, nextWindowsMs = 0, roamPrevX = 0, roamPrevY = 0;
+    int sentWatch = -1;
 
     double catDrop = 0.0, catDropTarget = 0.0; // DIPs the cat is drawn lower so that it does not cover the pointer
 
@@ -386,7 +401,8 @@ struct App {
     void reloadMonitors() {
         monitors = x.monitors();
         x.rootSize(rootW, rootH);
-        updateMonitor(ptr.x, ptr.y, true);
+        if (withPointer() || !haveMon) updateMonitor(ptr.x, ptr.y, true);
+        else updateMonitor((mon.rect.left + mon.rect.right) * 0.5, (mon.rect.top + mon.rect.bottom) * 0.5, true);
     }
 
     void updateMonitor(double px, double py, bool force = false) {
@@ -432,6 +448,144 @@ struct App {
         ctrl->setFollowSpeed(cfg.followSpeed);
         ctrl->setFunAnimations(cfg.funAnimations);
         lastTickMs = now - 16.0;
+    }
+
+    // ---- Roaming ----
+
+    // The cat is where the pointer is: always, unless it roams and has something better to do.
+    bool withPointer() const { return !roamOn || roam.following(); }
+
+    CatRoam::Input roamInput(double now, bool moved) {
+        CatRoam::Input in;
+        const auto& p = ctrl->update(0.0, now);
+        in.w = viewW; in.h = viewH;
+        in.floor = mon.rect.bottom - mon.work.bottom >= 16.0 ? dipY(mon.work.bottom) : viewH;
+        in.catX = p.x; in.catY = p.y; in.scale = p.scale;
+        in.state = p.state;
+        in.ptrX = dipX(ptr.x); in.ptrY = dipY(ptr.y);
+        in.ptrHere = mon.rect.contains(ptr.x, ptr.y) && !ptr.overShellUi;
+        in.ptrMoved = moved;
+        in.ptrHeld = hasOrigin || dragging || mouse.holding() || (roam.following() && std::string_view(p.state) == "purr360");
+        in.busy = textHover || typing(now) || (ptr.buttons & (Button1Mask | Button2Mask | Button3Mask)) != 0;
+        in.toys = cfg.funAnimations;
+        in.yarn = cfg.yarnMode != YarnMode::Disabled;
+        in.acting = acts.playing() || acts.wanted() != Act{};
+        in.windows = &roamWindows;
+        return in;
+    }
+
+    void updateRoamWindows(double now) {
+        if (wayland ? !bridge : now < nextWindowsMs) return;
+        roamWindows.clear();
+        auto add = [&](uint32_t id, double l, double t, double r, double b) {
+            roamWindows.push_back({id, dipX(l), dipY(t), dipX(r), dipY(b)});
+        };
+        if (wayland) {
+            double k = bridgeRatio();
+            for (const auto& w : shellWindows) add(w.id, w.x * k, w.y * k, (w.x + w.w) * k, (w.y + w.h) * k);
+        } else {
+            // While the cat sits on a window, it has to keep up with it.
+            nextWindowsMs = now + (roam.perchId() ? 0.0 : 400.0);
+            for (const auto& [id, w] : x.windows()) add(id, w.left, w.top, w.right, w.bottom);
+        }
+    }
+
+    void syncRoamWatch() {
+        int want = roamOn && !suspended && !closing;
+        if (!bridge || want == sentWatch) return;
+        sentWatch = want;
+        if (!want) shellWindows.clear();
+        bus.watchBridgeWindows(want != 0);
+    }
+
+    void setRoaming(bool on) {
+        if (on == roamOn) return;
+        if (on) {
+            endMouseGame();
+            dropYarn();
+            resetDrag();
+            if (ctrl) roam.start(dipX(ptr.x), dipY(ptr.y));
+        } else {
+            if (yarnActive) dropYarn();
+            flyWin.hide(true);
+            hasPrevPt = false; // back to the pointer
+        }
+        roamOn = on;
+        roamFollowed = false;
+        if (ctrl) ctrl->setFollowDistance(withPointer() ? cfg.followDistance : cat::kDistanceDefault);
+        roamTickMs = 0.0;
+        syncRoamWatch();
+    }
+
+    // Lets the cat decide where it goes. Returns true when the real pointer is to be used as usual.
+    bool roamTick(double now, bool moved) {
+        double dt = roamTickMs > 0.0 ? (now - roamTickMs) / 1000.0 : 0.016;
+        roamTickMs = now;
+        updateRoamWindows(now);
+        CatRoam::Output o = roam.update(roamInput(now, moved), dt);
+        if (o.follow != roamFollowed) changeCompany(o.follow);
+        if (o.shiftX != 0.0 || o.shiftY != 0.0) ctrl->remapMonitor(o.shiftX, o.shiftY, 1.0, 0.0, 0.0, 1.0, viewW, viewH);
+        if (!o.follow && (o.x != roamPrevX || o.y != roamPrevY)) {
+            roamPrevX = o.x; roamPrevY = o.y;
+            ctrl->pointerMove(o.x, o.y, now);
+        }
+        if (o.toy == CatRoam::Toy::TakeYarn) {
+            double s = cfg.sizeVal / 100.0;
+            yarn.beginAt(o.x, o.y, viewW, viewH, s);
+            yarnActive = yarnHeld = true;
+            yarnStacked = false;
+            yarnGripTime = 0.0;
+            yarnGrabbed = ctrl->grab(yarn.r * 1.45 / s, yarn.r * cat::YarnBall::CE);
+        } else if (o.toy == CatRoam::Toy::DropYarn && yarnHeld) {
+            ctrl->drop();
+            yarnHeld = false;
+            yarnReleasedMs = now;
+            yarn.releaseVelocity();
+        }
+        if (o.swat) ctrl->trigger((static_cast<int>(now) & 1) ? cat::ClipId::PawLeft : cat::ClipId::PawRight);
+        if (o.request != Act{} && cfg.funAnimations) acts.request(o.request);
+        return o.follow;
+    }
+
+    // The cat joins the pointer, or leaves it.
+    void changeCompany(bool follow) {
+        roamFollowed = follow;
+        endMouseGame();
+        resetDrag();
+        acts.letGo();
+        ctrl->setFollowDistance(follow ? cfg.followDistance : cat::kDistanceDefault);
+        hasPrevPt = false;
+    }
+
+    // A click or the wheel: does it concern the cat?
+    bool pointerConcernsCat(double now, bool click) {
+        if (!roamOn) return true;
+        if (!ctrl) return false;
+        if (!click) return roam.following();
+        if (!roam.press(roamInput(now, false))) return false;
+        if (!roamFollowed) {
+            if (yarnActive) dropYarn();
+            changeCompany(true);
+        }
+        return true;
+    }
+
+    void renderButterfly() {
+        if (!roamOn || !roam.butterfly() || roam.flyAlpha() <= 0.0) {
+            if (flyWin.visible()) flyWin.hide(true);
+            return;
+        }
+        constexpr double box = 40.0;
+        double k = std::max(0.8, cfg.sizeVal / 78.0), fx = roam.flyX(), fy = roam.flyY(), left = std::round(fx) - box * k * 0.5, top = std::round(fy) - box * k * 0.5;
+        bool was = flyWin.visible();
+        paint(flyWin, box * k, left, top, [&](cat::Canvas2D& c) {
+            c.translate(left + box * k * 0.5, top + box * k * 0.5);
+            c.scale(k, k);
+            ActArt::flyingButterfly(c, 0.0, 0.0, roam.flyTime());
+        });
+        flyWin.present(mon.rect.left + left * scale, mon.rect.top + top * scale,
+                       static_cast<uint8_t>(std::lround(std::clamp(roam.flyAlpha(), 0.0, 1.0) * maxAlpha())));
+        if (!was) restack();
     }
 
     // ---- Native cursor visibility ----
@@ -486,7 +640,7 @@ struct App {
     }
 
     void restack() {
-        std::vector<::Window> order{cursor.sprite().window()};
+        std::vector<::Window> order{cursor.sprite().window(), flyWin.window()};
         if (yarnActive && yarnInFront) order.push_back(yarnWin.window());
         order.push_back(catWin.window());
         if (yarnActive && !yarnInFront) order.push_back(yarnWin.window());
@@ -536,6 +690,7 @@ struct App {
     }
 
     void onLeftDown(double now) {
+        if (!pointerConcernsCat(now, true)) return;
         updateMonitor(ptr.x, ptr.y);
         ensureController(now);
         lastMoveMs = now;
@@ -571,7 +726,7 @@ struct App {
         if (button == 1) {
             if (down) onLeftDown(now);
             else if (hasOrigin || dragging) onLeftUp(now);
-        } else if (down && (button == 2 || button == 3)) {
+        } else if (down && (button == 2 || button == 3) && pointerConcernsCat(now, true)) {
             updateMonitor(ptr.x, ptr.y);
             ensureController(now);
             lastMoveMs = now;
@@ -583,7 +738,7 @@ struct App {
     }
 
     void onScroll(int button, double now) {
-        if (suspended || !ctrl || ptr.overShellUi) return;
+        if (suspended || !ctrl || ptr.overShellUi || !pointerConcernsCat(now, false)) return;
         endMouseGame();
         static constexpr double d[4][2] = {{0, -120}, {0, 120}, {-120, 0}, {120, 0}};
         ctrl->scroll(d[button - 4][0], d[button - 4][1], now);
@@ -638,8 +793,21 @@ struct App {
     }
 
     void pollPointer(double now) {
-        updateMonitor(ptr.x, ptr.y);
+        bool fresh = !ctrl;
+        if (fresh || withPointer()) updateMonitor(ptr.x, ptr.y);
         ensureController(now);
+        if (roamOn) {
+            if (fresh) roam.start(dipX(ptr.x), dipY(ptr.y));
+            bool moved = std::fabs(prevX - ptr.x) > 0.05 || std::fabs(prevY - ptr.y) > 0.05;
+            if (!roamTick(now, moved)) {
+                if (moved) lastMoveMs = now;
+                prevX = ptr.x; prevY = ptr.y;
+                ctrl->setScale(cfg.sizeVal / 100.0);
+                pollKeys(now);
+                return;
+            }
+            updateMonitor(ptr.x, ptr.y);
+        }
         if (!hasPrevPt || std::fabs(prevX - ptr.x) > 0.05 || std::fabs(prevY - ptr.y) > 0.05) {
             hasPrevPt = true;
             prevX = ptr.x;
@@ -649,7 +817,10 @@ struct App {
             ctrl->pointerMove(dipX(ptr.x), dipY(ptr.y), now);
         }
         trackDrag(now);
+        pollKeys(now);
+    }
 
+    void pollKeys(double now) {
         if (!wayland && now - lastKeyPollMs >= 33.0) {
             lastKeyPollMs = now;
             auto k = x.queryKeys();
@@ -714,7 +885,7 @@ struct App {
     }
 
     void updateCatDrop(const cat::CatController::FrameOut& p, double dt) {
-        bool chasing = !dragging && !yarnActive && !filePush && !resizeTug;
+        bool chasing = withPointer() && !dragging && !yarnActive && !filePush && !resizeTug;
         double away = chasing ? catAway(p.pose.root.yaw, p.state) : 0.0;
         catDropTarget = std::min(catDropFor(away, p.scale, cfg.followDistance / 100.0), std::max(0.0, viewH - 6.0 - p.y));
         catDrop += (catDropTarget - catDrop) * (1.0 - std::exp(-dt / 0.11));
@@ -735,7 +906,7 @@ struct App {
         in.catScale = p.scale;
         in.catState = p.state;
         in.away = inReach(p) ? catAway(p.pose.root.yaw, p.state) : 1.0;
-        in.play = cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
+        in.play = withPointer() && cfg.funAnimations && canReplaceCursor() && !hasOrigin && !dragging && !yarnActive && !textHover &&
                   !typing(now) && !ptr.overShellUi && sysCursor.resizeKind < 0 && sysCursor.special < 0 && !acts.playing();
         switch (mouse.update(in, dt)) {
             case MousePlay::Action::SwatLeft: ctrl->trigger(cat::ClipId::PawLeft); break;
@@ -761,6 +932,12 @@ struct App {
         in.unreachable = !wandActive();
         in.away = catAway(p.pose.root.yaw, p.state);
         in.reach = inReach(p);
+        if (!withPointer()) { // the pointer is none of its business now
+            in.x = p.hotX; in.y = p.hotY;
+            in.requests = !busy;
+            in.idle = !busy && cfg.funAnimations && roam.settled();
+            in.quiet = in.press = in.batPointer = false;
+        }
         switch (acts.update(in, dt)) {
             case CatActs::Command::KeepSitting: ctrl->trigger(cat::ClipId::Sit); break;
             case CatActs::Command::SwatLeft: ctrl->trigger(cat::ClipId::PawLeft); wandHitIn = 0.17; wandHitDir = 1.0; break;
@@ -939,12 +1116,14 @@ struct App {
         updateBusyAndText(now);
         const auto& p = ctrl->update(dt, now);
         updateAmbient(p);
-        updateWand(p.hotX, p.hotY, dt, now);
+        updateWand(dipX(ptr.x), dipY(ptr.y), dt, now);
         updateCatDrop(p, dt);
         updateMouse(p, dt, now);
         const cat::CatPose pose = updateActs(p, dt, now);
 
-        double context = !cfg.fadeOnTextSelect ? 255.0 : textSelecting ? 58.0 : typing(now) ? 78.0 : textHover ? 125.0 : 255.0;
+        // A roaming cat only fades when it is in front of what the user reads.
+        bool inTheWay = withPointer() || std::hypot(dipX(ptr.x) - p.x, dipY(ptr.y) - p.y) < 190.0 * p.scale + 30.0;
+        double context = !cfg.fadeOnTextSelect || !inTheWay ? 255.0 : textSelecting ? 58.0 : typing(now) ? 78.0 : textHover ? 125.0 : 255.0;
         catAlphaTarget = std::min(maxAlpha(), context);
         catAlpha += (catAlphaTarget - catAlpha) * (1.0 - std::exp(-dt / (textSelecting ? 0.045 : 0.085)));
         if (std::fabs(catAlpha - catAlphaTarget) < 0.6) catAlpha = catAlphaTarget;
@@ -978,6 +1157,7 @@ struct App {
         if (filePush && !filePushGrabbed) filePushGrabbed = ctrl->grab(0.0, 0.0);
         if (resizeTug && !resizeTugGrabbed) resizeTugGrabbed = ctrl->setResizeTug(true);
         if (yarnActive) renderYarn(p, box, dt, now);
+        renderButterfly();
 
         if (cfg.showPawprints && !textSelecting && !typing(now)) {
             for (int i = 0; i < p.footprintCount; ++i) spawnPaw(p.footprints[static_cast<size_t>(i)], now);
@@ -1050,7 +1230,7 @@ struct App {
 
     void scheduleNext(double now) {
         bool fading = std::fabs(catAlpha - catAlphaTarget) > 1.5;
-        int tier = (ctrl && !yarnActive && !wandSettling() && !(mouseActive() && mouse.lively()) && catDrop == catDropTarget && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
+        int tier = (ctrl && !yarnActive && !(roamOn && roam.butterfly()) && !wandSettling() && !(mouseActive() && mouse.lively()) && catDrop == catDropTarget && !fading && now - lastMoveMs > 350.0) ? ctrl->motionTier() : 0;
         if (acts.playing() || pawsActive()) tier = std::min(tier, 1);
         int cap = mon.hz >= 100 ? 120 : 60;
         double slow = cap == 120 ? 7.0 : 13.0, ok = cap == 120 ? 4.8 : 9.5;
@@ -1079,6 +1259,9 @@ struct App {
         resetWand();
         mouse.reset();
         acts.reset();
+        flyWin.hide(true);
+        roamTickMs = 0.0;
+        syncRoamWatch();
         catDrop = catDropTarget = 0.0;
         hasPrevPt = textHover = false;
         textHoverSinceMs = textLeftSinceMs = 0.0;
@@ -1093,7 +1276,7 @@ struct App {
             double now = nowMs();
             samplePointer();
             updateMonitor(ptr.x, ptr.y, true);
-            pollPointer(now);
+            pollPointer(now); // a new controller: starts at the pointer, roaming or not
             if (cfg.funAnimations) ctrl->meow(0.65);
             fpsStartMs = fpsWorstMs = 0.0;
             fpsFrames = 0;
@@ -1106,6 +1289,7 @@ struct App {
         x.invalidateCursor();
         x.selectRawInput(!bridge);
         syncCursorVisibility();
+        syncRoamWatch();
     }
 
     void checkFullscreen() {
@@ -1170,6 +1354,8 @@ struct App {
         behave.push_back(yarnItem(tr("仅伸爪推动", "Off (Push Pose Only)"), YarnMode::Disabled));
 
         auto act = [&](std::string l, Act a) { MenuItem m = plain(std::move(l), CMD_ACT + int(a)); m.enabled = !suspended; return m; };
+        MenuItem comeHere = plain(tr("叫它过来 (漫游模式)", "Call the Cat (Roaming)"), CMD_COME_HERE);
+        comeHere.enabled = !suspended && cfg.roaming;
         auto cur = [&](std::string l, cat::CursorStyle s) { return radio(std::move(l), CMD_CURSOR + int(s), cfg.cursorStyle == s); };
         auto size = [&](std::string l, int v) { return radio(std::move(l), CMD_SIZE + v, cfg.sizeVal == v); };
         auto fps = [&](std::string l, int v) { return radio(std::move(l), CMD_FPS + v, cfg.fpsCap == v); };
@@ -1196,7 +1382,10 @@ struct App {
                 act(tr("翻肚皮", "Belly Up"), Act::Belly),
                 act(tr("招手", "Wave"), Act::Wave),
                 act(tr("跳舞", "Dance"), Act::Dance),
-                act(tr("踩奶", "Make Biscuits"), Act::Knead)}),
+                act(tr("踩奶", "Make Biscuits"), Act::Knead),
+                sep,
+                comeHere}),
+            check(tr("漫游模式", "Roaming"), CMD_ROAM, cfg.roaming),
             sub(tr("互动与跟随", "Behavior & Follow"), behave),
             sub(tr("设置", "Settings"), {
                 header(tr("刷新率上限", "Frame Rate Cap")),
@@ -1226,6 +1415,13 @@ struct App {
         if (id == CMD_EXIT) { closing = true; return; }
         if (id == CMD_TOGGLE) { userPaused = !userPaused; syncActiveState(); return; }
         if (id == CMD_CHECK_UPDATES) { startUpdate(); return; }
+        if (id == CMD_COME_HERE) {
+            if (roamOn && ctrl) {
+                roam.summon();
+                wake(nowMs());
+            }
+            return;
+        }
         if (id == CMD_OPEN_REPO) { spawnDetached({"xdg-open", kLinuxRepoUrl}); return; }
         if (in(CMD_ACT + 1, static_cast<int>(Act::Count) - 1)) { acts.request(static_cast<Act>(id - CMD_ACT)); wake(nowMs()); return; }
         if (id == CMD_AUTOSTART) { setAutoStart(!isAutoStartEnabled()); bus.menuChanged(); return; }
@@ -1254,11 +1450,12 @@ struct App {
         }
         else if (in(CMD_DISTANCE + cat::kDistanceMin, cat::kDistanceMax - cat::kDistanceMin + 1)) {
             cfg.followDistance = cat::normalizeDistance(id - CMD_DISTANCE);
-            if (ctrl) ctrl->setFollowDistance(cfg.followDistance);
+            if (ctrl && withPointer()) ctrl->setFollowDistance(cfg.followDistance);
         }
         else if (id == CMD_AVOID_CURSOR) { cfg.avoidCursor = !cfg.avoidCursor; if (ctrl) ctrl->setAvoidCursor(cfg.avoidCursor); }
         else if (id == CMD_AUTO_FS) { cfg.autoPauseFullscreen = !cfg.autoPauseFullscreen; checkFullscreen(); }
         else if (id == CMD_FUN_ANIMS) { cfg.funAnimations = !cfg.funAnimations; if (ctrl) ctrl->setFunAnimations(cfg.funAnimations); }
+        else if (id == CMD_ROAM) { cfg.roaming = !cfg.roaming; setRoaming(cfg.roaming); }
         else if (id == CMD_PAW_PADS) cfg.showPawPads = !cfg.showPawPads;
         else if (id == CMD_PAWPRINTS) { cfg.showPawprints = !cfg.showPawprints; if (!cfg.showPawprints) clearPaws(); }
         else if (id == CMD_TEXT_FADE) cfg.fadeOnTextSelect = !cfg.fadeOnTextSelect;
@@ -1421,7 +1618,8 @@ struct App {
         haveBridgeState = false;
         sysCursor = shellCursor = {};
         overXWindow = false;
-        sentBridge = -1;
+        sentBridge = sentWatch = -1;
+        shellWindows.clear();
         if (!suspended) resumeInput();
         else if (ok) syncCursorVisibility();
         bus.menuChanged();
@@ -1448,7 +1646,7 @@ struct App {
                     onScroll(button, now);
                 }
             } else if (ev.type == Expose) {
-                for (LayeredSprite* s : {&catWin, &yarnWin, &cursor.sprite()}) {
+                for (LayeredSprite* s : {&catWin, &yarnWin, &flyWin, &cursor.sprite()}) {
                     if (s->window() == ev.xexpose.window && ev.xexpose.count == 0) s->onExpose();
                 }
                 for (auto& p : paws) if (p.win.window() == ev.xexpose.window) p.win.onExpose();
@@ -1489,10 +1687,11 @@ struct App {
     bool init() {
         wayland = isWaylandSession();
         if (!x.open()) return false;
-        if (!catWin.create(x, "CatCursor") || !yarnWin.create(x, "CatCursor yarn") || !cursor.create(x)) return false;
+        if (!catWin.create(x, "CatCursor") || !yarnWin.create(x, "CatCursor yarn") || !flyWin.create(x, "CatCursor butterfly") || !cursor.create(x)) return false;
         catAlpha = catAlphaTarget = maxAlpha();
         samplePointer();
         reloadMonitors();
+        setRoaming(cfg.roaming);
         return true;
     }
 
@@ -1511,6 +1710,7 @@ struct App {
             shellCursor = x.classifyOutline(w, h, hx, hy, alpha);
             if (!suspended) wake(nowMs());
         };
+        bus.onBridgeWindows = [this](std::vector<BridgeWindow> w) { if (roamOn) shellWindows = std::move(w); };
         bus.onBridgeAvailable = [this](bool ok) { onBridgeAvailable(ok); };
         bus.startTray();
         if (std::string from = envStr("CATCURSOR_UPDATED_FROM"); !from.empty()) {
@@ -1585,6 +1785,7 @@ struct App {
         cursor.destroy();
         clearPaws();
         yarnWin.destroy();
+        flyWin.destroy();
         catWin.destroy();
         XSync(x.dpy, False);
         bus.close();
@@ -1717,7 +1918,7 @@ int selfTest() {
     a.coat = cat::CatCoat::Jianzhou; a.sizeVal = 116; a.fpsCap = 60; a.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
     a.yarnMode = YarnMode::Disabled; a.langMode = LangMode::En; a.opacityPct = 70; a.followSpeed = 180;
     a.showPawprints = true; a.showPawPads = false; a.hideFromCapture = 1; a.fadeOnTextSelect = false;
-    a.pauseHotkey = 65617; a.followDistance = 155; a.avoidCursor = false;
+    a.pauseHotkey = 65617; a.followDistance = 155; a.avoidCursor = false; a.roaming = true;
     char tmp[] = "/tmp/catcursor-selftest-XXXXXX";
     int tfd = mkstemp(tmp);
     check(tfd >= 0 && a.save(tmp) && b.load(tmp) && a == b, "Preferences round-trip");
@@ -2062,6 +2263,97 @@ int selfTest() {
             for (int i = 0; i < 60; ++i) step(0);
             for (int i = 0; i < 300; ++i) { step(0); swung |= app.wQx != 0; }
             check(swung && !app.wandSettling(), "Wand: the feather swings when it is swatted, then comes to rest");
+
+            // Roaming, with a window of our own making.
+            app.textHover = false;
+            app.sysCursor = {};
+            app.ptr = {app.mon.rect.left + 120, app.mon.rect.top + 120, 0, false};
+            rest(200);
+            app.onCommand(CMD_ROAM);
+            app.roam = CatRoam(5);
+            app.roam.start(300, 300);
+            app.nextWindowsMs = 1e18;
+            frame = 30.0;
+            using Mood = CatRoam::Mood;
+            bool moods[10] = {}, smooth = true, inside = true;
+            double x0 = 1e9, x1 = -1e9, lastX = 0, lastY = 0;
+            auto live = [&](double seconds, auto&& until) {
+                for (int i = 0; i < seconds * 1000.0 / frame; ++i) {
+                    step(0);
+                    const auto& p = app.ctrl->update(0.0, t);
+                    smooth &= i == 0 || app.roam.mood() == Mood::Fall || std::hypot(p.x - lastX, p.y - lastY) < 30.0;
+                    lastX = p.x; lastY = p.y;
+                    x0 = std::min(x0, p.x); x1 = std::max(x1, p.x);
+                    inside &= p.x > -20.0 && p.x < app.viewW + 20.0 && p.y > 40.0 && p.y < app.viewH + 5.0;
+                    moods[static_cast<int>(app.roam.mood())] = true;
+                    if (until()) return true;
+                }
+                return false;
+            };
+            app.roamWindows = {{7, 420, 300, 1000, 640}};
+            live(240, [] { return false; });
+            check(app.cfg.roaming && moods[int(Mood::Stroll)] && moods[int(Mood::Climb)] && moods[int(Mood::Yarn)] && moods[int(Mood::Butterfly)] &&
+                  x1 - x0 > 400.0 && smooth && inside, "Roaming: wanders, climbs and plays while the pointer rests elsewhere");
+
+            bool up = live(600, [&] { return app.roam.mood() == Mood::Perch && !app.acts.playing(); });
+            live(1.5, [] { return false; });
+            double edge = std::fabs(lastY - app.roamWindows[0].top), fromX = lastX;
+            for (int i = 0; i < 20; ++i) { // the user drags the window
+                for (double* v : {&app.roamWindows[0].left, &app.roamWindows[0].right}) *v -= 6.0;
+                for (double* v : {&app.roamWindows[0].top, &app.roamWindows[0].bottom}) *v += 2.0;
+                step(0);
+            }
+            live(1.0, [] { return false; });
+            bool rides = app.roam.mood() == Mood::Perch && std::fabs(lastX - (fromX - 120.0)) < 12.0 && std::fabs(lastY - 340.0) < 6.0;
+            app.roamWindows.clear();
+            double high = lastY;
+            live(2.5, [] { return false; });
+            check(up && edge < 6.0 && rides && moods[int(Mood::Fall)] && lastY > high + 100.0 && app.roam.mood() == Mood::Rest,
+                  "Roaming: sits on a window, rides along when it is dragged, drops when it closes");
+
+            auto point = [&](double dx, double dy) { app.ptr.x = app.mon.rect.left + (lastX + dx) * app.scale; app.ptr.y = app.mon.rect.top + (lastY + dy) * app.scale; };
+            live(2.0, [] { return false; });
+            app.endMouseGame();
+            point(300, -200);
+            app.ptr.buttons = Button1Mask;
+            app.onButton(1, true, t);
+            bool ignored = !app.roam.following() && !app.hasOrigin;
+            app.ptr.buttons = 0;
+            app.onButton(1, false, t);
+            point(0, -25);
+            app.ptr.buttons = Button1Mask;
+            app.onButton(1, true, t);
+            app.ptr.buttons = 0;
+            bool joined = app.roam.following();
+            app.onButton(1, false, t);
+            for (int i = 0; i < 60; ++i) step(4);
+            live(1.0, [] { return false; });
+            joined &= std::hypot(app.dipX(app.ptr.x) - lastX, app.dipY(app.ptr.y) - lastY) < 90.0;
+            bool left = live(60, [&] { return !app.roam.following(); });
+            check(ignored && joined && left, "Roaming: a click on the cat brings it to the pointer for a while, others do not");
+
+            point(0, -25);
+            app.textHover = true;
+            bool stepsAside = false;
+            for (int i = 0; i < 400 && !stepsAside; ++i) {
+                app.sysCursor.isText = true;
+                step(i % 2 ? 0.5 : -0.5);
+                live(0.0, [] { return false; });
+                const auto& p = app.ctrl->update(0.0, t);
+                stepsAside = std::hypot(app.dipX(app.ptr.x) - p.x, app.dipY(app.ptr.y) - p.y) > 150.0;
+            }
+            app.sysCursor = {};
+            check(stepsAside && !app.roam.following(), "Roaming: steps aside when it sits on what the user reads");
+            app.onCommand(CMD_COME_HERE);
+            live(5.0, [] { return false; });
+            const auto& here = app.ctrl->update(0.0, t);
+            bool called = app.roam.following() && std::hypot(app.dipX(app.ptr.x) - here.x, app.dipY(app.ptr.y) - here.y) < 90.0;
+            app.onCommand(CMD_ROAM);
+            frame = 16.0;
+            rest(200);
+            const auto& back2 = app.ctrl->update(0.0, t);
+            check(called && !app.cfg.roaming && !app.roamOn && app.withPointer() && !app.flyWin.visible() &&
+                  std::hypot(app.dipX(app.ptr.x) - back2.x, app.dipY(app.ptr.y) - back2.y) < 90.0, "Roaming: comes when called, follows again when switched off");
             app.cfg.cursorStyle = static_cast<cat::CursorStyle>(kMouseCursorStyle);
             app.bus.menuProvider = [&app] { return app.buildMenu(); };
             auto fishEnabled = [&app] { const MenuItem* m = app.bus.menuEntry(CMD_ACT + static_cast<int>(Act::Fish)); return m && m->enabled; };

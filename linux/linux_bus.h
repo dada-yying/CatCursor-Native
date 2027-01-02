@@ -35,6 +35,12 @@ struct BridgeState {
     bool fullscreen = false, shellUi = false;
 };
 
+// Outline of a window in the shell's coordinates
+struct BridgeWindow {
+    uint32_t id = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+};
+
 inline constexpr const char* kBridgeUuid = "catcursor@nemo-tutu.github.io";
 
 class SessionBus {
@@ -47,6 +53,7 @@ public:
     std::function<void(int, int, int, int, const uint8_t*)> onBridgeCursor;
     std::function<void(int)> onBridgeSelection;        // 0 = clipboard, 1 = drag & drop started
     std::function<void(bool)> onBridgeAvailable;
+    std::function<void(std::vector<BridgeWindow>)> onBridgeWindows; // bottom to top
 
     ~SessionBus() { close(); }
 
@@ -165,6 +172,13 @@ public:
         if (!bus_) return;
         sd_bus_call_method_async(bus_, nullptr, "org.gnome.Shell", kBridgePath, kBridgeIface, "SetMode",
                                  onBridgeReply, this, "ub", mode, static_cast<int>(hideCursor));
+    }
+
+    // Older bridges do not know this call: then there are simply no windows.
+    void watchBridgeWindows(bool on) {
+        if (!bus_) return;
+        sd_bus_call_method_async(bus_, nullptr, "org.gnome.Shell", kBridgePath, kBridgeIface, "WatchWindows",
+                                 nullptr, nullptr, "b", static_cast<int>(on));
     }
 
     // Synchronous on purpose: runs once at startup. Returns false when gnome-shell does not know the extension yet.
@@ -508,6 +522,12 @@ private:
             if (sd_bus_message_read(m, "u", &kind) >= 0 && s->onBridgeSelection) {
                 s->onBridgeSelection(static_cast<int>(kind));
             }
+        } else if (std::strcmp(member, "Windows") == 0) {
+            std::vector<BridgeWindow> list;
+            BridgeWindow w;
+            if (sd_bus_message_enter_container(m, 'a', "(uiiii)") < 0) return 0;
+            while (list.size() < 256 && sd_bus_message_read(m, "(uiiii)", &w.id, &w.x, &w.y, &w.w, &w.h) > 0) list.push_back(w);
+            if (s->onBridgeWindows) s->onBridgeWindows(std::move(list));
         } else if (std::strcmp(member, "Ready") == 0) {
             if (s->onBridgeAvailable) s->onBridgeAvailable(true);
         } else if (std::strcmp(member, "Gone") == 0) {
