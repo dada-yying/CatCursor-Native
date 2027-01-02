@@ -269,6 +269,7 @@ struct App {
     static constexpr double PAW_LIFE_MS = 1450.0;
     std::array<PawSlot, 6> paws;
     size_t pawNext = 0;
+    bool pawsReady = false;
 
     // Session
     bool wayland = false;       // running through XWayland
@@ -959,12 +960,28 @@ struct App {
 
     void clearPaws() {
         for (auto& p : paws) { p.active = false; p.win.destroy(); }
+        pawsReady = false;
+    }
+
+    // GNOME ignores restack() for windows like ours: whatever appears last is on top. So the pawprint windows all
+    // appear before the cat and stay there, fully transparent while unused.
+    void preparePaws() {
+        if (pawsReady) return;
+        pawsReady = true;
+        for (auto& s : paws) {
+            if (!s.win.create(x, "CatCursor pawprint")) continue;
+            s.win.ensureSize(16, 16);
+            s.win.canvas().clear();
+            s.win.present(mon.rect.left, mon.rect.top, 0);
+        }
+        if (!catWin.visible()) return;
+        for (LayeredSprite* w : {&catWin, &yarnWin, &flyWin, &cursor.sprite()}) w->hide(); // this frame shows them again
     }
 
     void spawnPaw(const cat::CatController::FootprintOut& fp, double now) {
         PawSlot& s = paws[pawNext];
         pawNext = (pawNext + 1) % paws.size();
-        if (!s.win.create(x, "CatCursor pawprint")) return;
+        if (!s.win.window()) return;
         double box = cfg.sizeVal <= 55 ? 22.0 : cfg.sizeVal <= 78 ? 26.0 : 32.0;
         int sz = phys(box);
         auto& c = s.win.canvas();
@@ -992,7 +1009,7 @@ struct App {
             double age = now - s.bornMs;
             if (age >= PAW_LIFE_MS) {
                 s.active = false;
-                s.win.hide();
+                s.win.present(s.px, s.py, s.alpha = 0);
                 continue;
             }
             double env = 1.0;
@@ -1151,6 +1168,7 @@ struct App {
                 c.restore();
             }
         });
+        if (cfg.showPawprints) preparePaws();
         catWin.present(mon.rect.left + left * scale, mon.rect.top + top * scale,
                        static_cast<uint8_t>(std::lround(std::clamp(catAlpha, 24.0, 255.0))));
 
@@ -2263,6 +2281,26 @@ int selfTest() {
             for (int i = 0; i < 60; ++i) step(0);
             for (int i = 0; i < 300; ++i) { step(0); swung |= app.wQx != 0; }
             check(swung && !app.wandSettling(), "Wand: the feather swings when it is swatted, then comes to rest");
+
+            // Pawprints, switched on while the cat is on screen
+            app.textHover = app.textSelecting = false;
+            app.sysCursor = {};
+            app.onCommand(CMD_PAWPRINTS);
+            int prints = 0;
+            bool below = true;
+            for (int i = 0; i < 240; ++i) {
+                step(i % 120 < 60 ? 9 : -9);
+                for (auto& s : app.paws) { prints += s.active; below &= s.win.visible(); }
+                if (i % 20 != 19) continue;
+                ::Window rootRet = 0, parent = 0, *kids = nullptr;
+                unsigned n = 0;
+                XQueryTree(app.x.dpy, app.x.root, &rootRet, &parent, &kids, &n); // bottom to top
+                auto at = [&](::Window w) { return std::find(kids, kids + n, w) - kids; };
+                for (auto& s : app.paws) below &= at(s.win.window()) < at(app.catWin.window());
+                if (kids) XFree(kids);
+            }
+            app.onCommand(CMD_PAWPRINTS);
+            check(prints > 0 && below && app.catWin.visible() && !app.pawsReady, "Pawprints: always on screen before the cat, and below it");
 
             // Roaming, with a window of our own making.
             app.textHover = false;
